@@ -85,10 +85,17 @@ pub(super) async fn resolve(
     }
 
     scan_orphan_disk_files(&referenced_sources, &opts.images_dir, report);
-    let succeeded = download_all(&jobs, opts).await;
-    for (job, ok) in jobs.into_iter().zip(succeeded) {
+    let failures = download_all(&jobs, opts).await;
+    for (job, failure) in jobs.into_iter().zip(failures) {
         let trophy = &mut guilds[job.guild].trophies[job.trophy];
-        if ok {
+        if let Some(reason) = failure {
+            report.expired_image_urls.push(ExpiredImageUrl {
+                guild_id: trophy.guild_id,
+                legacy_id: trophy.legacy_id.clone(),
+                url: job.url,
+                reason,
+            });
+        } else {
             report.downloaded_images.push(DownloadedImage {
                 guild_id: trophy.guild_id,
                 legacy_id: trophy.legacy_id.clone(),
@@ -96,22 +103,16 @@ pub(super) async fn resolve(
                 filename: job.filename.clone(),
             });
             trophy.image = Some(job.filename);
-        } else {
-            report.expired_image_urls.push(ExpiredImageUrl {
-                guild_id: trophy.guild_id,
-                legacy_id: trophy.legacy_id.clone(),
-                url: job.url,
-            });
         }
     }
 }
 
-/// Best-effort concurrent downloads; returns per-job success flags aligned
-/// with `jobs`. Never returns an error: every failure is just `false`.
-async fn download_all(jobs: &[DownloadJob], opts: &ImportOptions) -> Vec<bool> {
-    let mut succeeded = vec![false; jobs.len()];
+/// Best-effort concurrent downloads; `None` means success, and `Some` holds
+/// the failure reason. Entries stay aligned with `jobs`.
+async fn download_all(jobs: &[DownloadJob], opts: &ImportOptions) -> Vec<Option<String>> {
+    let mut failures = vec![Some("download task did not complete".to_owned()); jobs.len()];
     if jobs.is_empty() {
-        return succeeded;
+        return failures;
     }
     let client = match reqwest::Client::builder()
         .timeout(opts.http_timeout)
@@ -120,18 +121,20 @@ async fn download_all(jobs: &[DownloadJob], opts: &ImportOptions) -> Vec<bool> {
         Ok(client) => client,
         Err(err) => {
             log::warn!(
-                "HTTP client unavailable; marking all {} image URLs expired: {err}",
+                "HTTP client unavailable for {} image URLs: {err}",
                 jobs.len()
             );
-            return succeeded;
+            failures.fill(Some(err.to_string()));
+            return failures;
         }
     };
     if let Err(err) = std::fs::create_dir_all(&opts.target_images_dir) {
         log::warn!(
-            "cannot create images dir {}; marking all image URLs expired: {err}",
+            "cannot create images dir {} for CDN downloads: {err}",
             opts.target_images_dir.display()
         );
-        return succeeded;
+        failures.fill(Some(err.to_string()));
+        return failures;
     }
 
     log::info!("downloading {} CDN trophy images (best-effort)", jobs.len());
@@ -151,12 +154,13 @@ async fn download_all(jobs: &[DownloadJob], opts: &ImportOptions) -> Vec<bool> {
             None => break,
             Some(Err(join_err)) => log::warn!("image download task failed: {join_err}"),
             Some(Ok((idx, Err(err)))) => {
-                log::debug!("image URL expired ({}): {err:#}", jobs[idx].url);
+                log::debug!("image URL unavailable ({}): {err:#}", jobs[idx].url);
+                failures[idx] = Some(err.to_string());
             }
-            Some(Ok((idx, Ok(())))) => succeeded[idx] = true,
+            Some(Ok((idx, Ok(())))) => failures[idx] = None,
         }
     }
-    succeeded
+    failures
 }
 
 async fn download_one(client: &reqwest::Client, url: &str, dest: &PathBuf) -> anyhow::Result<()> {

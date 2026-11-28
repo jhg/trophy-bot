@@ -2,7 +2,7 @@
 
 > Operator step-by-step guide (first-time execution, per environment): [../runbooks/first-data-migration.md](../runbooks/first-data-migration.md).
 
-How production data moves from `json.sqlite` (quick.db JSON blobs, see `docs/specs/data-model-legacy.md`) into the normalized SeaORM schema (`docs/specs/schema.md`). Runs as the dedicated CLI subcommand defined in ADR 0008. Depends on ADR 0004 (UUIDv7), ADR 0005 (name uniqueness + Unicode-aware dedupe), ADR 0006 (no stored score). All expected counts below were measured against the real production snapshot.
+How production data moves from `json.sqlite` (quick.db JSON blobs, see `docs/specs/data-model-legacy.md`) into the normalized SeaORM schema (`docs/specs/schema.md`). Runs as the dedicated CLI subcommand defined in ADR 0008. Depends on ADR 0004 (UUIDv7), ADR 0005 (name uniqueness + Unicode-aware dedupe), ADR 0006 (no stored score). All numeric counts below describe the 2025 snapshot used when this spec was written; a later source may legitimately differ.
 
 ## Principles
 
@@ -55,19 +55,19 @@ Users with empty arrays (1,284) produce no rows.
 The source `--images-dir` holds flat Node.js images. The importer copies referenced files into `IMAGES_DIR/<server_id>/<uuid>.<ext>` and stores `<server_id>/<uuid>.<ext>` in the DB. `IMAGES_DIR` defaults to `./images`. The source is never modified; query suffixes such as `?ex=...` are removed from new names.
 
 - **Local filenames (2,693 refs):** if the file exists on disk, copy it under the new per-server name and store that relative path. **200 referenced files are missing from disk** → store NULL + report `missing_image_files`. Existing extensions are retained after stripping URL query suffixes.
-- **CDN URLs (195, all cdn.discordapp.com, signed and expiring):** best-effort download to `IMAGES_DIR/<server_id>/<uuid>.<ext>` and store the relative path; dead URLs → NULL + report `expired_image_urls`.
+- **CDN URLs (195 in the 2025 snapshot, all cdn.discordapp.com):** best-effort download to `IMAGES_DIR/<server_id>/<uuid>.<ext>` and store the relative path; failed downloads → NULL + report `expired_image_urls` with a `reason` per URL. The historical report field name does not prove expiry was the cause.
 - **Orphan disk files (278, of which 124 have `?ex=...` query strings baked into the filename):** left in the legacy source, listed in the report for optional manual cleanup.
 
 ### Phase 7 — Validation & report
 
-- **Counts:** valid guilds == 2,488; tombstones == 5; trophies == 10,853; awards == 60,554 with orphans == 0; renames == 643; rounded values == 44; panels == 461; rewards == 275 after dedupe (12 removed).
+- **Historical count reference (2025 only):** valid guilds 2,488; tombstones 5; trophies 10,853; awards 60,554 with orphans 0; renames 643; rounded values 44; panels 461; rewards 275 after dedupe (12 removed). Do not reject a later source for differing totals.
 - **Scores:** per user, compare stored `trophyValue` vs the recalculated `SUM` of the (rounded, as-stored) values — **float-tolerant** comparison (|diff| > 0.001; 60 users have float stored values). Expected mismatches: **133 users total** — 51 genuine legacy drift (range −990..+3,500) plus 82 induced by rounding the 44 float-valued trophies; the report classifies each mismatch as `legacy_drift` or `rounding` (recompute with raw float values to tell them apart) → report `score_mismatches`; NOT reconciled (ADR 0006) — the recalculated value is correct by definition.
 - Report written as JSON + logged summary. Cutover proceeds only after human review of: tombstoned/corrupt guilds, renames, rounded values, missing/expired images, deduped rewards, score mismatches.
 - **Deep content verification** (beyond the counters): `scripts/verify_import.py --legacy-db <json.sqlite> --target-db <target.sqlite> --images-dir <legacy-images/> --target-images-dir <IMAGES_DIR/> --report <import-report.json>` reads the legacy JSON directly from quick.db and cross-checks the imported SQLite DB field-by-field — every trophy's fields/renames/rounding, every user's award count and recomputed score, rewards after dedupe, panels, settings, bot_stats, FK integrity, normalized-name uniqueness, legacy timestamps and image dispositions. It opens both databases read-only. Run it after every SQLite import; it must print `NO PROBLEMS DETECTED`. PostgreSQL targets require a separate verifier.
 
 ## Staging: local-first validation
 
-Current focus is (a) migrating the code and (b) leaving the data import ready and PROVEN. All import development and validation happens **locally against a copy of `json.sqlite`, targeting SQLite**, until the importer completes a full single-shot run whose report matches every expected count above. PostgreSQL portability is entrusted to SeaORM's engine-agnostic schema/query API (ADR 0003) and is deliberately NOT validated now — a Postgres validation run happens only pre-cutover, once command parity (rust-parity-plan.md) is complete. Nothing in this phase touches production. Ordered implementation steps: `docs/specs/implementation-plan.md`.
+Validate each import against its own source with `scripts/verify_import.py` and review anomalies in the JSON report. A prior snapshot's totals are not a correctness gate. PostgreSQL portability is entrusted to SeaORM's engine-agnostic schema/query API (ADR 0003); rehearse against PostgreSQL before cutover. Ordered implementation steps: `docs/specs/implementation-plan.md`.
 
 ```bash
 cp json.sqlite test_import_source.sqlite   # read-only input copy
@@ -79,7 +79,7 @@ cargo run -- import                         # full import + report
 
 1. Announce maintenance; stop Node.js bot.
 2. Backup: copy `json.sqlite` (timestamped) + export both blobs as JSON.
-3. `trophy-bot up` (schema) → `trophy-bot import` (data) → review report against the expected counts above.
+3. `trophy-bot up` (schema) → `trophy-bot import` (data) → review anomalies and verify against the imported source.
 4. Start Rust bot; smoke-test create/award/leaderboard/show on a test guild. Note: in guilds where the bot has Administrator, legacy role rewards were LIVE (see core-behaviors.md) — the first score change per user recomputes their reward roles idempotently; expect visible role adjustments mainly in guilds where the feature was dead.
 5. Rollback window 24h: Node.js bot + backup remain deployable untouched.
 
@@ -87,7 +87,7 @@ cargo run -- import                         # full import + report
 
 Carried over from the migration review sign-off (all F1–F37 fixes and the review's 38 findings are resolved; these are the remaining forward-looking gates before the real cutover):
 
-1. **PostgreSQL validation run** — the importer is proven only on SQLite (ADR 0003 entrusts portability to SeaORM). Do a full schema + import + report run against a real PostgreSQL instance and compare to the expected counts above BEFORE cutover.
+1. **PostgreSQL validation run** — the importer is proven only on SQLite (ADR 0003 entrusts portability to SeaORM). Do a full schema + import + report rehearsal against a real PostgreSQL instance BEFORE cutover; compare data with the same source snapshot, not the 2025 counts.
 2. **Live Discord smoke** — run `trophy-bot smoke`, or the manual flow (create → award → leaderboard → show → delete-confirm → forgetme-cancel) plus one missing-permissions error path to see the localized embeds, on a test guild.
 3. **Human sign-off on the import report** — review tombstones, renames, rounded values, images, deduped rewards, and the 133 score mismatches (not reconciled by design, ADR 0006).
 4. **Announce the behavior deltas** — `/delete` and `/forgetme` confirmations expire after 60 s; `/rewards remove` uses autocomplete; members granted command access purely via Integrations overrides (without Manage Guild) are now refused (rust-parity-plan.md §4).

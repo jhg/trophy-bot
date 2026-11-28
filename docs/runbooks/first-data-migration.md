@@ -1,6 +1,6 @@
 # Runbook: first-time data migration (legacy quick.db → new bot)
 
-Operator guide for running the one-shot data migration. The algorithm and its expected numbers live in [../specs/migration-import.md](../specs/migration-import.md); this document is the *how-to*. Works identically for a local dry-run (SQLite) and the production cutover (PostgreSQL) — only `DATABASE_URL` changes.
+Operator guide for running the one-shot data migration. The algorithm and historical 2025 snapshot counts live in [../specs/migration-import.md](../specs/migration-import.md); those counts are not acceptance thresholds for a newer snapshot. Works identically for a local dry-run (SQLite) and the production cutover (PostgreSQL) — only `DATABASE_URL` changes.
 
 ## Prerequisites
 
@@ -44,18 +44,18 @@ Same steps with `DATABASE_URL=postgres://user:pass@host/dbname` in the environme
 
 ## Reviewing the result
 
-The import writes `./import-report.json` and logs a summary table comparing every metric against the values measured on the production snapshot — **all 23 rows must say `OK`**. What the reviewed categories mean:
+The import writes `./import-report.json` and logs the counts measured from the current source. Compare it with the same source using `scripts/verify_import.py`; its `DEEP VERIFICATION: NO PROBLEMS DETECTED` result is the content check. Review the anomaly lists, especially missing local images and failed CDN downloads. The figures below describe a 2025 snapshot, not the required counts for every import:
 
-| Report entry | Expected | Meaning / action |
+| Report entry | 2025 snapshot | Meaning / action |
 |---|---|---|
 | `tombstoned_guilds` | 5 | `/forgetme` deletions — correctly skipped, no action |
 | `renamed_trophies` | 643 | duplicate names got their legacy ID suffixed (ADR 0005) — auditable per guild in the JSON |
 | `rounded_values` | 44 | float trophy values rounded to integers — listed with before/after |
 | `score_mismatches` | 133 (51 `legacy_drift` + 82 `rounding`) | stored legacy scores that were WRONG or float-derived; the recalculated score is correct by definition (ADR 0006) — review, never "fix" |
-| `missing_image_files` / `expired_image_urls` | 200 / ≤195 | trophies fall back to no image; expired CDN URLs are only recoverable if run while some still resolve |
+| `missing_image_files` / `expired_image_urls` | 200 / ≤195 | trophies fall back to no image; review the source filename and each failed CDN URL's `reason` (expiry is only one possible cause) |
 | `orphan_disk_files` | 278 | files in `legacy-images/` no trophy references — optional manual cleanup |
 
-If ANY row says `MISMATCH` or the verifier reports problems: do not proceed — fix, then `fresh` + re-import (the import is all-or-nothing and repeatable).
+If the verifier reports problems, investigate before cutover. Different counts from the historical snapshot alone are not an import failure. To retry after a fix, run `fresh` and re-import (the import is all-or-nothing and repeatable).
 
 ## Re-running
 

@@ -54,8 +54,8 @@ def rha(v):
     return int(math.floor(v + 0.5)) if v >= 0 else int(math.ceil(v - 0.5))
 
 def norm(s):
-    n = "".join(c for c in s.lower() if c.isalnum())
-    return n if n else s.strip().lower()
+    n = "".join(c.lower() for c in s if c.isalnum())
+    return n if n else s.lower()
 
 # --- 1. Guild set equality ---
 db_guilds = {r[0] for r in db.execute("SELECT id FROM guilds")}

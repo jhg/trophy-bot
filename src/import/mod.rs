@@ -1,5 +1,5 @@
 //! Legacy data importer (`trophy-bot import`): quick.db JSON blobs → normalized
-//! schema. Algorithm and expected counts: `docs/specs/migration-import.md`.
+//! schema. Algorithm and historical snapshot counts: `docs/specs/migration-import.md`.
 //!
 //! Phases: 0 load/validate (done by `crate::legacy`), 1 bot stats, 2 guilds,
 //! 3 trophies, 4 awards, 5 rewards/panels/settings, 6 images, 7 validation +
@@ -1750,6 +1750,7 @@ mod tests {
                 .url
                 .starts_with("http://127.0.0.1:9/")
         );
+        assert!(!report.expired_image_urls[0].reason.is_empty());
         assert!(report.downloaded_images.is_empty());
         assert_eq!(report.url_images(), 1);
         assert_eq!(report.orphan_disk_files, vec!["orphan.png".to_string()]);
@@ -1868,51 +1869,47 @@ mod tests {
             assert!(json.get(key).is_some(), "report JSON must contain `{key}`");
         }
 
-        // Summary compares measured vs the production-expected counts.
+        // Summary reports this fixture's measured counts.
         let rows = report.summary_rows();
-        let row = |name: &str| -> (u64, u64) {
-            let (_, measured, expected) = rows
+        let row = |name: &str| -> u64 {
+            let (_, measured) = rows
                 .iter()
-                .find(|(n, _, _)| *n == name)
+                .find(|(n, _)| *n == name)
                 .unwrap_or_else(|| panic!("`{name}` row"));
-            (*measured, *expected)
+            *measured
         };
-        assert_eq!(row("guilds"), (2, 2_488));
+        assert_eq!(row("guilds"), 2);
 
-        // Every spec-stated production count is machine-checked in the summary
-        // (migration-import.md), not just present as a raw JSON field:
-        // 43 incomplete trophies (Phase 3), 1,284 empty-award users (Phase 4),
-        // 162 guilds with non-empty settings (Phase 5), 2,693 − 200 = 2,493 local
-        // images kept and 278 orphan disk files (Phase 6).
+        // Each import phase is represented in the summary.
         assert_eq!(
             row("defaulted_trophies"),
-            (1, 43),
+            1,
             "only fixture trophy 100/2 misses CORE fields (creator/created/signed); 100/3 misses \
              only description+emoji, which never count toward the spec's 43 incomplete trophies"
         );
         assert_eq!(
             row("defaulted_details"),
-            (1, 360),
+            1,
             "fixture trophy 100/2 also misses `details` (expected legacy shape, tracked separately)"
         );
         assert_eq!(
             row("empty_award_users"),
-            (1, 1_284),
+            1,
             "fixture user 501 has an empty array"
         );
         assert_eq!(
             row("settings_rows"),
-            (1, 162),
+            1,
             "guild 100 only; empty settings get no row"
         );
         assert_eq!(
             row("local_images_kept"),
-            (0, 2_493),
+            0,
             "no images dir in this fixture"
         );
         assert_eq!(
             row("orphan_disk_files"),
-            (0, 278),
+            0,
             "no images dir in this fixture"
         );
     }
@@ -1947,10 +1944,10 @@ mod tests {
         );
         assert_eq!(report.defaulted_details(), 1, "only 100/7 misses details");
         let rows = report.summary_rows();
-        let (_, measured, expected) = rows
+        let (_, measured) = rows
             .iter()
-            .find(|(n, _, _)| *n == "defaulted_trophies")
+            .find(|(n, _)| *n == "defaulted_trophies")
             .expect("defaulted_trophies row");
-        assert_eq!((*measured, *expected), (2, 43));
+        assert_eq!(*measured, 2);
     }
 }
