@@ -149,6 +149,8 @@ Thumbs.db
 # Added by cargo
 
 /target
+/dist/
+/trophy.sqlite*
 
 # Migration scratch artifacts
 gate.sqlite
