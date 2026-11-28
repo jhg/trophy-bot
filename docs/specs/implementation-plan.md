@@ -48,16 +48,38 @@ Each item lists the F-fixes it must implement (rust-parity-plan.md) and its veri
 | C15 | `/export` | Ephemeral, normalized versioned JSON (F28) | entities |
 | C16 | `/forgetme` | Owner-only + confirmation button flow, TRUE cascade delete + image file removal, then leave (F33) | button infra |
 | C17 | `/imsafe`, `/permissions`, `/help`, `/invite`, `/support`, `/suggest` | Statics: imsafe no-op confirmation; permissions deprecation notice; help content rewritten (no legacy permissions lesson); invite/support truly ephemeral | C0 pattern |
+| C18 | Rotating profile activity | Implemented: eight legacy `Watching` themes and `/invite` promotion; corrected count sources, startup delay, periodic update, error logging, graceful shutdown | C14 stats, ADR 0009/0011 |
 
 Not implemented (never functional in legacy): `/language`, `/trophystats`.
 
 Per command: unit/integration tests covering its F-items; manual check on the test guild (`TEST_GUILD_ID`) against its spec section.
+
+### C18 implementation plan
+
+1. Put activity text templates in `locales/en-US/` and a small formatter/selector
+   in a dedicated bot module. Preserve the eight themes and the startup text;
+   choose among the themes without adding a new random dependency (a rotating
+   order is sufficient). Reuse the uptime formatter or its duration breakdown.
+2. Read live trophy and award counts from the same queries used by `/stats`;
+   read successful command runs from `bot_stats`, and server/user counts from
+   the Serenity cache with the same cache semantics as `/stats`. Do not use
+   the imported historical trophy/award counters for a current-status claim.
+3. Start one task when the gateway becomes ready and has a usable context;
+   set `Watching "Starting up!"`, wait 10 seconds, then update every 60 seconds.
+   Log failed reads and keep the next tick scheduled; log presence failures if
+   the Serenity API reports them.
+   Tie task ownership and cancellation to `Bot::run` shutdown, as with panels;
+   repeated gateway ready events must not create duplicate loops.
+4. Test all eight rendered themes, count sources, selection behavior, and
+   shutdown with controlled time. Manually confirm the startup and rotating
+   profile status in the test guild; run `cargo test` after the Rust change.
 
 ## Phase 4 — Local integration validation
 
 7. Fresh DB → `import` → bot on test guild with real imported data.
 8. Smoke flow: create → award ×N → leaderboard → revoke (correct trophy) → role applied → clear → panel updates.
 9. Full pass over rust-parity-plan.md §6 items 2-3.
+10. Verify C18 profile activity on the test guild against §6 item 6.
 
 ## Deferred (pre-cutover, explicitly not now)
 
