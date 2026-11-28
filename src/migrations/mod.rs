@@ -58,6 +58,7 @@ async fn run_schema_command(
         Some(MigrateSubcommands::Down { num }) => Migrator::down(db, Some(num)).await,
         Some(MigrateSubcommands::Import { .. }) => unreachable!("handled by cli()"),
         Some(MigrateSubcommands::Smoke) => unreachable!("routed to crate::smoke in main"),
+        Some(MigrateSubcommands::Backup { .. } | MigrateSubcommands::Restore { .. }) => unreachable!("routed to crate::backup in main"),
         None => Migrator::up(db, None).await,
     };
 
@@ -70,6 +71,22 @@ async fn run_schema_command(
 
 #[derive(Subcommand, PartialEq, Eq, Debug)]
 pub enum MigrateSubcommands {
+    #[command(about = "Create a portable full backup (database, referenced images, .env)")]
+    Backup {
+        #[arg(help = "Output .tar.zst path")]
+        output: String,
+    },
+    #[command(about = "Restore a portable full backup")]
+    Restore {
+        #[arg(help = "Input .tar.zst path")]
+        archive: String,
+        #[arg(long, help = "Clear existing database data and images first")]
+        replace: bool,
+        #[arg(long, conflicts_with = "use_backup_database_url", help = "Keep the current .env unchanged")]
+        keep_env: bool,
+        #[arg(long, help = "Use DATABASE_URL from the archived .env")]
+        use_backup_database_url: bool,
+    },
     #[command(
         about = "Drop all tables from the database, then reapply all migrations",
         display_order = 30
