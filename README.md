@@ -44,6 +44,15 @@ cargo run                     # start the bot
 
 Other CLI subcommands: `status` / `down` / `fresh` / `refresh` / `reset` (schema migrations), `import --legacy-db <file>` (one-shot legacy quick.db data migration), `smoke` (end-to-end flow against the test guild).
 
+### Release with Supervisor
+
+Run `./release.sh` on the deployment machine. It builds a CPU-optimized binary
+in `dist/`, copies `supervisord.conf`, creates `images/` and `logs/`, and creates
+`.env` from `.env.example` only if it is missing. Run the bot from that directory
+so relative `DATABASE_URL` and `IMAGES_DIR` paths resolve there. Add the copied
+`dist/supervisord.conf` as a program configuration to Supervisor; run Supervisor
+under a dedicated deployment user with write access to `dist/` and its data.
+
 ### Docker
 
 ```bash
