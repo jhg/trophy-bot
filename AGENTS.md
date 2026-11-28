@@ -52,8 +52,8 @@ code.
 - `cargo run -- backup <file.tar.zst>` creates a portable full backup while the
   bot runs. `cargo run -- restore <file.tar.zst> --replace` restores it into the
   configured database after stopping the bot. See `docs/specs/backup-restore.md`.
-- `cargo test -- --ignored` runs snapshot validations only where the excluded
-  production data is available.
+- `cargo test` runs all tests using embedded fixtures or in-memory databases;
+  it does not require excluded production snapshots.
 
 ## Git-excluded data
 

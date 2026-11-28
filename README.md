@@ -57,7 +57,6 @@ The bot shuts down gracefully on `docker stop` (SIGTERM).
 ## Development
 
 * `cargo test` — full suite (no external services or production data needed).
-* `cargo test -- --ignored` — extra validations against a production data snapshot, if present.
 * Documentation index: [docs/README.md](docs/README.md). Contributions follow [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Support Server
