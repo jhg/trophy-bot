@@ -6,7 +6,7 @@ Trophy Bot is a Discord gamification bot: server admins create trophies and
 award them to members; leaderboards and score-threshold roles provide rewards.
 This repository contains the Rust rewrite (Serenity, Poise, SeaORM). The legacy
 Node.js source under `TrophyBot-Copy/` is a behavioral reference, not runtime
-code. Do not use `docs/archive/` as a source; it contains superseded documents.
+code.
 
 ## Sources of truth
 
@@ -43,8 +43,10 @@ code. Do not use `docs/archive/` as a source; it contains superseded documents.
 - `SHARD_START` and `SHARD_END` select the local shard range. In Serenity
   0.12.5, `SHARD_END` is inclusive; defaults `0` through `3` start all four
   shards declared by `SHARD_TOTAL=4`.
-- `cargo run -- import --legacy-db ./json.sqlite` imports the legacy snapshot
-  into an empty target database. Review its report and the migration runbook.
+- `cargo run -- import --legacy-db ./json.sqlite --images-dir ./legacy-images`
+  imports the legacy snapshot into an empty target database. Review its report
+  and the migration runbook. `scripts/verify_import.py` takes explicit paths
+  for the legacy SQLite, target SQLite, images and report.
 - `cargo run -- smoke` exercises the test-guild flow with Discord and a
   disposable database; it requires the legacy snapshot and test credentials.
 - `cargo run -- backup <file.tar.zst>` creates a portable full backup while the
@@ -56,6 +58,7 @@ code. Do not use `docs/archive/` as a source; it contains superseded documents.
 ## Git-excluded data
 
 `json.sqlite` is the read-only quick.db snapshot used by the importer;
-`bot_db.json` and `guilds_db.json` are inspection exports. `images/` contains
-trophy images used by the importer and by the running bot. These files are not
-in Git. Regular `cargo test` must not depend on them.
+`bot_db.json` and `guilds_db.json` are inspection exports. `legacy-images/`
+holds flat Node.js images for the importer; `images/` holds runtime files under
+`<server_id>/<filename>`. These files are not in Git. Regular `cargo test`
+must not depend on them.

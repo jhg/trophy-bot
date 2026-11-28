@@ -3,7 +3,7 @@
 The CLI owns `backup` and `restore`. Backups run while the bot is online and
 read a consistent database snapshot. The archive is `tar.zst`: a versioned
 `manifest.json`, one JSONL file for each of the seven application tables,
-referenced files from `images/`, and `.env`. SeaORM's `seaql_migrations` is
+referenced files from `IMAGES_DIR/<server_id>/<filename>` (default root `images/`), and `.env`. SeaORM's `seaql_migrations` is
 not exported as data: restore runs migrations to the manifest's schema version,
 imports rows, then runs later migrations.
 
@@ -25,8 +25,9 @@ from the archive do not discard trophies or awards: the restored trophy's
 images are not copied.
 
 The target database is selected by the current `.env`'s `DATABASE_URL` by
-default. The backed-up `.env` is restored with that URL preserved. A flag can
-use the archived URL; another can keep the current `.env` in full. The
+default. The backed-up `.env` is restored with that URL and the current
+`IMAGES_DIR` preserved. A flag can use the archived URL and image root;
+another can keep the current `.env` in full. The
 archive contains credentials and must be stored with appropriate access
 controls. Encryption is not part of format version 1.
 
@@ -48,7 +49,7 @@ Run commands from the directory containing `.env` and `images/`:
 to be empty. `--keep-env` preserves the current `.env` entirely.
 `--use-backup-database-url` uses and restores the backed-up URL; it conflicts
 with `--keep-env`. By default the backed-up `.env` replaces the current one
-except for `DATABASE_URL`, which stays pointed at the selected target.
+except for `DATABASE_URL` and `IMAGES_DIR`, which stay pointed at the selected target.
 
 The archive itself is created with owner-only permissions on Unix. Keep it
 outside `images/`, especially for restore with `--replace`. Stop the bot for

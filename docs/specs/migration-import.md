@@ -52,18 +52,18 @@ Users with empty arrays (1,284) produce no rows.
 
 ### Phase 6 — Images
 
-DB stores the filename string; files in `./images/` are used as-is (no renaming — filenames keep legacy trophy IDs).
+The source `--images-dir` holds flat Node.js images. The importer copies referenced files into `IMAGES_DIR/<server_id>/<uuid>.<ext>` and stores `<server_id>/<uuid>.<ext>` in the DB. `IMAGES_DIR` defaults to `./images`. The source is never modified; query suffixes such as `?ex=...` are removed from new names.
 
-- **Local filenames (2,693 refs):** if the file exists on disk, store the filename. **200 referenced files are missing from disk** → store NULL + report `missing_image_files`. ~60 files have non-image extensions (webp/mp4/exe/...) — stored as-is; the bot serves them or falls back gracefully (never crashes, parity F17).
-- **CDN URLs (195, all cdn.discordapp.com, signed and expiring):** best-effort download to `{guild_id}_{legacy_trophy_id}.{ext}` and store the filename; dead URLs → NULL + report `expired_image_urls`.
-- **Orphan disk files (278, of which 124 have `?ex=...` query strings baked into the filename):** left on disk, listed in the report for optional manual cleanup.
+- **Local filenames (2,693 refs):** if the file exists on disk, copy it under the new per-server name and store that relative path. **200 referenced files are missing from disk** → store NULL + report `missing_image_files`. Existing extensions are retained after stripping URL query suffixes.
+- **CDN URLs (195, all cdn.discordapp.com, signed and expiring):** best-effort download to `IMAGES_DIR/<server_id>/<uuid>.<ext>` and store the relative path; dead URLs → NULL + report `expired_image_urls`.
+- **Orphan disk files (278, of which 124 have `?ex=...` query strings baked into the filename):** left in the legacy source, listed in the report for optional manual cleanup.
 
 ### Phase 7 — Validation & report
 
 - **Counts:** valid guilds == 2,488; tombstones == 5; trophies == 10,853; awards == 60,554 with orphans == 0; renames == 643; rounded values == 44; panels == 461; rewards == 275 after dedupe (12 removed).
 - **Scores:** per user, compare stored `trophyValue` vs the recalculated `SUM` of the (rounded, as-stored) values — **float-tolerant** comparison (|diff| > 0.001; 60 users have float stored values). Expected mismatches: **133 users total** — 51 genuine legacy drift (range −990..+3,500) plus 82 induced by rounding the 44 float-valued trophies; the report classifies each mismatch as `legacy_drift` or `rounding` (recompute with raw float values to tell them apart) → report `score_mismatches`; NOT reconciled (ADR 0006) — the recalculated value is correct by definition.
 - Report written as JSON + logged summary. Cutover proceeds only after human review of: tombstoned/corrupt guilds, renames, rounded values, missing/expired images, deduped rewards, score mismatches.
-- **Deep content verification** (beyond the counters): `scripts/verify_import.py` cross-checks the imported DB field-by-field against the source JSON — every trophy's fields/renames/rounding, every user's award count and recomputed score, rewards after dedupe, panels, settings, bot_stats, FK integrity, normalized-name uniqueness, legacy timestamps and image dispositions. Run it after every import; it must print `NO PROBLEMS DETECTED`.
+- **Deep content verification** (beyond the counters): `scripts/verify_import.py --legacy-db <json.sqlite> --target-db <target.sqlite> --images-dir <legacy-images/> --target-images-dir <IMAGES_DIR/> --report <import-report.json>` reads the legacy JSON directly from quick.db and cross-checks the imported SQLite DB field-by-field — every trophy's fields/renames/rounding, every user's award count and recomputed score, rewards after dedupe, panels, settings, bot_stats, FK integrity, normalized-name uniqueness, legacy timestamps and image dispositions. It opens both databases read-only. Run it after every SQLite import; it must print `NO PROBLEMS DETECTED`. PostgreSQL targets require a separate verifier.
 
 ## Staging: local-first validation
 

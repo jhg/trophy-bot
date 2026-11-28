@@ -18,7 +18,7 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::bot::{images, util, Context, Error};
+use crate::bot::{Context, Error, images, util};
 use crate::domain::normalize::normalize_name;
 use crate::entities::{guilds, trophies};
 use crate::i18n::{self, LanguageIdentifier};
@@ -49,10 +49,15 @@ pub(crate) enum CreateError {
     /// `normalized_name` and break guild-wide trophy autocomplete).
     EmptyName,
     /// `field` is the ftl key fragment: name/details/description/emoji/dedication.
-    FieldTooLong { field: &'static str, max: usize },
+    FieldTooLong {
+        field: &'static str,
+        max: usize,
+    },
     ValueOutOfRange,
     GuildFull,
-    DuplicateName { name: String },
+    DuplicateName {
+        name: String,
+    },
 }
 
 impl CreateError {
@@ -68,7 +73,10 @@ impl CreateError {
             Self::ValueOutOfRange => i18n::t_args(
                 locale,
                 "create-error-value-out-of-range",
-                &[("min", i64::from(-MAX_VALUE).into()), ("max", i64::from(MAX_VALUE).into())],
+                &[
+                    ("min", i64::from(-MAX_VALUE).into()),
+                    ("max", i64::from(MAX_VALUE).into()),
+                ],
             ),
             Self::GuildFull => i18n::t_args(
                 locale,
@@ -105,10 +113,16 @@ pub(crate) fn validate_fields(
         return Err(CreateError::EmptyName);
     }
     if too_long(Some(name), MAX_NAME_CHARS) {
-        return Err(CreateError::FieldTooLong { field: "name", max: MAX_NAME_CHARS });
+        return Err(CreateError::FieldTooLong {
+            field: "name",
+            max: MAX_NAME_CHARS,
+        });
     }
     if too_long(details, MAX_DETAILS_CHARS) {
-        return Err(CreateError::FieldTooLong { field: "details", max: MAX_DETAILS_CHARS });
+        return Err(CreateError::FieldTooLong {
+            field: "details",
+            max: MAX_DETAILS_CHARS,
+        });
     }
     if too_long(description, MAX_DESCRIPTION_CHARS) {
         return Err(CreateError::FieldTooLong {
@@ -117,7 +131,10 @@ pub(crate) fn validate_fields(
         });
     }
     if too_long(emoji, MAX_EMOJI_CHARS) {
-        return Err(CreateError::FieldTooLong { field: "emoji", max: MAX_EMOJI_CHARS });
+        return Err(CreateError::FieldTooLong {
+            field: "emoji",
+            max: MAX_EMOJI_CHARS,
+        });
     }
     if !(-MAX_VALUE..=MAX_VALUE).contains(&value) {
         return Err(CreateError::ValueOutOfRange);
@@ -151,8 +168,8 @@ pub(crate) fn parse_dedication(raw: &str) -> Dedication {
         .map(|s| s.strip_prefix('!').unwrap_or(s))
         .unwrap_or(trimmed);
 
-    let looks_like_snowflake = (15..=20).contains(&candidate.len())
-        && candidate.bytes().all(|b| b.is_ascii_digit());
+    let looks_like_snowflake =
+        (15..=20).contains(&candidate.len()) && candidate.bytes().all(|b| b.is_ascii_digit());
     if looks_like_snowflake
         && let Ok(id) = candidate.parse::<u64>()
         && id > 0
@@ -203,7 +220,9 @@ pub(crate) async fn precheck(
         .count(db)
         .await?;
     if duplicate > 0 {
-        return Ok(Some(CreateError::DuplicateName { name: name.to_string() }));
+        return Ok(Some(CreateError::DuplicateName {
+            name: name.to_string(),
+        }));
     }
     Ok(None)
 }
@@ -225,7 +244,11 @@ pub(crate) async fn insert_trophy(
         created_at: Set(now),
         updated_at: Set(now),
     })
-    .on_conflict(OnConflict::column(guilds::Column::Id).do_nothing().to_owned())
+    .on_conflict(
+        OnConflict::column(guilds::Column::Id)
+            .do_nothing()
+            .to_owned(),
+    )
     .exec_without_returning(&txn)
     .await?;
 
@@ -257,7 +280,10 @@ pub(crate) async fn insert_trophy(
             Ok(Ok(model))
         }
         Err(err)
-            if matches!(err.sql_err(), Some(sea_orm::SqlErr::UniqueConstraintViolation(_))) =>
+            if matches!(
+                err.sql_err(),
+                Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+            ) =>
         {
             txn.rollback().await.ok();
             Ok(Err(CreateError::DuplicateName { name }))
@@ -297,17 +323,17 @@ pub(crate) fn dedication_columns(
 /// legacy stored the username at creation time so display mode 1 still works
 /// after the user leaves (F36 consumer); an unresolvable user falls back to
 /// a text dedication (see [`dedication_columns`]).
-async fn resolve_dedication(
-    ctx: &Context<'_>,
-    raw: Option<&str>,
-) -> (Option<i64>, Option<String>) {
+async fn resolve_dedication(ctx: &Context<'_>, raw: Option<&str>) -> (Option<i64>, Option<String>) {
     let Some(raw) = raw else {
         return (None, None);
     };
     let parsed = parse_dedication(raw);
     let fetched = match parsed {
         Dedication::User(id) => {
-            match serenity::UserId::new(id).to_user(ctx.serenity_context()).await {
+            match serenity::UserId::new(id)
+                .to_user(ctx.serenity_context())
+                .await
+            {
                 Ok(user) => Some(user.name.clone()),
                 Err(err) => {
                     log::debug!(
@@ -324,7 +350,12 @@ async fn resolve_dedication(
 
 /// Create a new trophy for your server.
 #[allow(clippy::too_many_arguments)]
-#[poise::command(slash_command, guild_only, default_member_permissions = "MANAGE_GUILD", required_permissions = "MANAGE_GUILD")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "MANAGE_GUILD",
+    required_permissions = "MANAGE_GUILD"
+)]
 pub async fn create(
     ctx: Context<'_>,
     #[description = "The name of the trophy."]
@@ -341,8 +372,9 @@ pub async fn create(
     dedication: Option<String>,
     #[description = "If true, you'll sign this trophy as created by you. Defaults to false"]
     signed: Option<bool>,
-    #[description = "The image for the trophy, only seen on showcase command"]
-    image: Option<serenity::Attachment>,
+    #[description = "The image for the trophy, only seen on showcase command"] image: Option<
+        serenity::Attachment,
+    >,
     #[description = "Private details for the trophy, you can set why do you give the trophy here."]
     details: Option<String>,
 ) -> Result<(), Error> {
@@ -364,21 +396,27 @@ pub async fn create(
 
     let image_plan = match &image {
         None => None,
-        Some(attachment) => match images::validate(attachment.content_type.as_deref(), attachment.size) {
-            Ok(ext) => Some((attachment.url.clone(), ext)),
-            Err(images::ImageError::UnsupportedType) => {
-                return util::reply_error(ctx, i18n::t(&locale, "create-error-image-type"), true)
+        Some(attachment) => {
+            match images::validate(attachment.content_type.as_deref(), attachment.size) {
+                Ok(ext) => Some((attachment.url.clone(), ext)),
+                Err(images::ImageError::UnsupportedType) => {
+                    return util::reply_error(
+                        ctx,
+                        i18n::t(&locale, "create-error-image-type"),
+                        true,
+                    )
                     .await;
+                }
+                Err(images::ImageError::TooLarge) => {
+                    return util::reply_error(
+                        ctx,
+                        i18n::t(&locale, "create-error-image-too-large"),
+                        true,
+                    )
+                    .await;
+                }
             }
-            Err(images::ImageError::TooLarge) => {
-                return util::reply_error(
-                    ctx,
-                    i18n::t(&locale, "create-error-image-too-large"),
-                    true,
-                )
-                .await;
-            }
-        },
+        }
     };
 
     // Defer up front, before ANY slow await. precheck (DB), the image download
@@ -456,7 +494,11 @@ pub async fn create(
         .colour(util::COLOR_SUCCESS)
         .field(
             i18n::t(&locale, "create-field-value"),
-            i18n::t_args(&locale, "create-value", &[("value", i64::from(trophy.value).into())]),
+            i18n::t_args(
+                &locale,
+                "create-value",
+                &[("value", i64::from(trophy.value).into())],
+            ),
             true,
         )
         .footer(serenity::CreateEmbedFooter::new(i18n::t_args(
@@ -480,14 +522,19 @@ pub async fn create(
         (None, None) => None,
     };
     if let Some(dedicated_to) = dedication_display {
-        embed = embed.field(i18n::t(&locale, "create-field-dedicated"), dedicated_to, true);
+        embed = embed.field(
+            i18n::t(&locale, "create-field-dedicated"),
+            dedicated_to,
+            true,
+        );
     }
 
     let mut reply = poise::CreateReply::default().ephemeral(false);
     if let Some((filename, bytes)) = image_file {
         // Upload the downloaded bytes and point the embed image at them.
-        embed = embed.attachment(filename.clone());
-        reply = reply.attachment(serenity::CreateAttachment::bytes(bytes, filename));
+        let attachment_name = filename.rsplit('/').next().unwrap_or(&filename).to_owned();
+        embed = embed.attachment(attachment_name.clone());
+        reply = reply.attachment(serenity::CreateAttachment::bytes(bytes, attachment_name));
     }
     ctx.send(reply.embed(embed)).await?;
     Ok(())
@@ -501,7 +548,14 @@ mod tests {
     // --- validate_fields ---
 
     fn ok_fields() -> Result<(), CreateError> {
-        validate_fields("Gold Medal", Some("desc"), Some("🏆"), 10, Some("ana"), Some("details"))
+        validate_fields(
+            "Gold Medal",
+            Some("desc"),
+            Some("🏆"),
+            10,
+            Some("ana"),
+            Some("details"),
+        )
     }
 
     #[test]
@@ -519,12 +573,23 @@ mod tests {
         // precede them — otherwise a cache-miss dedication on a no-image
         // create times the interaction out while still committing the trophy.
         let src = include_str!("create.rs");
-        let handler = src.split("pub async fn create").nth(1).expect("handler exists");
+        let handler = src
+            .split("pub async fn create")
+            .nth(1)
+            .expect("handler exists");
         let defer = handler.find("ctx.defer()").expect("handler defers");
         let precheck = handler.find("precheck(").expect("handler prechecks");
-        let dedication = handler.find("resolve_dedication(").expect("handler resolves dedication");
-        assert!(defer < precheck, "ctx.defer() must come before the precheck DB queries");
-        assert!(defer < dedication, "ctx.defer() must come before the to_user HTTP fetch");
+        let dedication = handler
+            .find("resolve_dedication(")
+            .expect("handler resolves dedication");
+        assert!(
+            defer < precheck,
+            "ctx.defer() must come before the precheck DB queries"
+        );
+        assert!(
+            defer < dedication,
+            "ctx.defer() must come before the to_user HTTP fetch"
+        );
     }
 
     #[test]
@@ -560,27 +625,54 @@ mod tests {
         assert_eq!(validate_fields(&at(32), None, None, 10, None, None), Ok(()));
         assert_eq!(
             validate_fields(&at(33), None, None, 10, None, None),
-            Err(CreateError::FieldTooLong { field: "name", max: 32 })
+            Err(CreateError::FieldTooLong {
+                field: "name",
+                max: 32
+            })
         );
-        assert_eq!(validate_fields("n", Some(&at(128)), None, 10, None, None), Ok(()));
+        assert_eq!(
+            validate_fields("n", Some(&at(128)), None, 10, None, None),
+            Ok(())
+        );
         assert_eq!(
             validate_fields("n", Some(&at(129)), None, 10, None, None),
-            Err(CreateError::FieldTooLong { field: "description", max: 128 })
+            Err(CreateError::FieldTooLong {
+                field: "description",
+                max: 128
+            })
         );
-        assert_eq!(validate_fields("n", None, Some(&at(64)), 10, None, None), Ok(()));
+        assert_eq!(
+            validate_fields("n", None, Some(&at(64)), 10, None, None),
+            Ok(())
+        );
         assert_eq!(
             validate_fields("n", None, Some(&at(65)), 10, None, None),
-            Err(CreateError::FieldTooLong { field: "emoji", max: 64 })
+            Err(CreateError::FieldTooLong {
+                field: "emoji",
+                max: 64
+            })
         );
-        assert_eq!(validate_fields("n", None, None, 10, Some(&at(32)), None), Ok(()));
+        assert_eq!(
+            validate_fields("n", None, None, 10, Some(&at(32)), None),
+            Ok(())
+        );
         assert_eq!(
             validate_fields("n", None, None, 10, Some(&at(33)), None),
-            Err(CreateError::FieldTooLong { field: "dedication", max: 32 })
+            Err(CreateError::FieldTooLong {
+                field: "dedication",
+                max: 32
+            })
         );
-        assert_eq!(validate_fields("n", None, None, 10, None, Some(&at(300))), Ok(()));
+        assert_eq!(
+            validate_fields("n", None, None, 10, None, Some(&at(300))),
+            Ok(())
+        );
         assert_eq!(
             validate_fields("n", None, None, 10, None, Some(&at(301))),
-            Err(CreateError::FieldTooLong { field: "details", max: 300 })
+            Err(CreateError::FieldTooLong {
+                field: "details",
+                max: 300
+            })
         );
     }
 
@@ -594,8 +686,14 @@ mod tests {
 
     #[test]
     fn value_range_is_enforced_serverside() {
-        assert_eq!(validate_fields("n", None, None, 999_999, None, None), Ok(()));
-        assert_eq!(validate_fields("n", None, None, -999_999, None, None), Ok(()));
+        assert_eq!(
+            validate_fields("n", None, None, 999_999, None, None),
+            Ok(())
+        );
+        assert_eq!(
+            validate_fields("n", None, None, -999_999, None, None),
+            Ok(())
+        );
         assert_eq!(
             validate_fields("n", None, None, 1_000_000, None, None),
             Err(CreateError::ValueOutOfRange)
@@ -612,11 +710,17 @@ mod tests {
         let long = "x".repeat(500);
         assert_eq!(
             validate_fields(&long, Some(&long), None, 10, None, Some(&long)),
-            Err(CreateError::FieldTooLong { field: "name", max: 32 })
+            Err(CreateError::FieldTooLong {
+                field: "name",
+                max: 32
+            })
         );
         assert_eq!(
             validate_fields("n", Some(&long), None, 10, None, Some(&long)),
-            Err(CreateError::FieldTooLong { field: "details", max: 300 })
+            Err(CreateError::FieldTooLong {
+                field: "details",
+                max: 300
+            })
         );
     }
 
@@ -624,21 +728,42 @@ mod tests {
 
     #[test]
     fn dedication_mentions_and_snowflakes_become_user() {
-        assert_eq!(parse_dedication("<@123456789012345678>"), Dedication::User(123456789012345678));
-        assert_eq!(parse_dedication("<@!123456789012345678>"), Dedication::User(123456789012345678));
-        assert_eq!(parse_dedication("123456789012345678"), Dedication::User(123456789012345678));
-        assert_eq!(parse_dedication(" 123456789012345678 "), Dedication::User(123456789012345678));
+        assert_eq!(
+            parse_dedication("<@123456789012345678>"),
+            Dedication::User(123456789012345678)
+        );
+        assert_eq!(
+            parse_dedication("<@!123456789012345678>"),
+            Dedication::User(123456789012345678)
+        );
+        assert_eq!(
+            parse_dedication("123456789012345678"),
+            Dedication::User(123456789012345678)
+        );
+        assert_eq!(
+            parse_dedication(" 123456789012345678 "),
+            Dedication::User(123456789012345678)
+        );
     }
 
     #[test]
     fn dedication_anything_else_is_text() {
-        assert_eq!(parse_dedication("John the Great"), Dedication::Text("John the Great".into()));
+        assert_eq!(
+            parse_dedication("John the Great"),
+            Dedication::Text("John the Great".into())
+        );
         // Too short to be a snowflake.
         assert_eq!(parse_dedication("123"), Dedication::Text("123".into()));
         // Digits mixed with letters.
-        assert_eq!(parse_dedication("abc123456789012345"), Dedication::Text("abc123456789012345".into()));
+        assert_eq!(
+            parse_dedication("abc123456789012345"),
+            Dedication::Text("abc123456789012345".into())
+        );
         // Malformed mention.
-        assert_eq!(parse_dedication("<@abc>"), Dedication::Text("<@abc>".into()));
+        assert_eq!(
+            parse_dedication("<@abc>"),
+            Dedication::Text("<@abc>".into())
+        );
         // Text is preserved verbatim (untouched by the trim used for parsing).
         assert_eq!(parse_dedication(" mom "), Dedication::Text(" mom ".into()));
     }
@@ -653,7 +778,10 @@ mod tests {
     fn errors_after_the_public_defer_are_ephemeral() {
         let src = include_str!("create.rs");
         // Handler body only (the segment ends at this very test's literal).
-        let handler = src.split("pub async fn create").nth(1).expect("handler exists");
+        let handler = src
+            .split("pub async fn create")
+            .nth(1)
+            .expect("handler exists");
         let defer = handler.find("ctx.defer()").expect("image path defers");
         // Built via concat! so this test's own source cannot match.
         let plain_reply_error = concat!("util::reply_", "error(");
@@ -730,18 +858,29 @@ mod tests {
             "create-field-dedicated",
             "create-footer",
         ] {
-            assert_ne!(i18n::t_args(&locale, key, args), key, "missing ftl message: {key}");
+            assert_ne!(
+                i18n::t_args(&locale, key, args),
+                key,
+                "missing ftl message: {key}"
+            );
         }
     }
 
     #[test]
     fn error_messages_render_their_arguments() {
         let locale = i18n::resolve(None);
-        let message = CreateError::FieldTooLong { field: "name", max: 32 }.message(&locale);
+        let message = CreateError::FieldTooLong {
+            field: "name",
+            max: 32,
+        }
+        .message(&locale);
         assert!(message.contains("32"), "got: {message}");
         let message = CreateError::GuildFull.message(&locale);
         assert!(message.contains("150"), "got: {message}");
-        let message = CreateError::DuplicateName { name: "Gold".into() }.message(&locale);
+        let message = CreateError::DuplicateName {
+            name: "Gold".into(),
+        }
+        .message(&locale);
         assert!(message.contains("Gold"), "got: {message}");
     }
 
@@ -777,11 +916,17 @@ mod tests {
             ..new_trophy(1, "Gold Medal")
         };
         let id = new.id;
-        let model = insert_trophy(&db, new).await.expect("infra ok").expect("inserted");
+        let model = insert_trophy(&db, new)
+            .await
+            .expect("infra ok")
+            .expect("inserted");
 
         assert_eq!(model.id, id);
         assert_eq!(model.guild_id, 1);
-        assert_eq!(model.legacy_id, None, "post-cutover trophies carry no legacy id");
+        assert_eq!(
+            model.legacy_id, None,
+            "post-cutover trophies carry no legacy id"
+        );
         assert_eq!(model.creator_user_id, Some(7));
         assert_eq!(model.name, "Gold Medal");
         assert_eq!(model.normalized_name, "goldmedal");
@@ -792,7 +937,11 @@ mod tests {
         assert!(model.signed);
 
         // The guild row was auto-created (FK satisfied), not safe by default.
-        let guild = guilds::Entity::find_by_id(1i64).one(&db).await.unwrap().unwrap();
+        let guild = guilds::Entity::find_by_id(1i64)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!guild.is_safe);
     }
 
@@ -801,35 +950,63 @@ mod tests {
         let db = fresh_db().await;
         insert_guild(&db, 1).await; // test_support inserts with is_safe = true
 
-        insert_trophy(&db, new_trophy(1, "Gold")).await.unwrap().unwrap();
+        insert_trophy(&db, new_trophy(1, "Gold"))
+            .await
+            .unwrap()
+            .unwrap();
 
-        let guild = guilds::Entity::find_by_id(1i64).one(&db).await.unwrap().unwrap();
-        assert!(guild.is_safe, "upsert must not overwrite the existing guild row");
+        let guild = guilds::Entity::find_by_id(1i64)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            guild.is_safe,
+            "upsert must not overwrite the existing guild row"
+        );
     }
 
     #[tokio::test]
     async fn insert_trophy_race_duplicate_maps_to_duplicate_name() {
         let db = fresh_db().await;
 
-        insert_trophy(&db, new_trophy(1, "Gold Medal")).await.unwrap().unwrap();
+        insert_trophy(&db, new_trophy(1, "Gold Medal"))
+            .await
+            .unwrap()
+            .unwrap();
         // Same normalized name ("gold-medal!" → "goldmedal") hits the unique
         // index — the race-window path precheck cannot cover.
-        let result = insert_trophy(&db, new_trophy(1, "GOLD! medal")).await.expect("infra ok");
-        assert_eq!(result, Err(CreateError::DuplicateName { name: "GOLD! medal".into() }));
+        let result = insert_trophy(&db, new_trophy(1, "GOLD! medal"))
+            .await
+            .expect("infra ok");
+        assert_eq!(
+            result,
+            Err(CreateError::DuplicateName {
+                name: "GOLD! medal".into()
+            })
+        );
 
         // Same name in ANOTHER guild is fine (uniqueness is per guild).
-        insert_trophy(&db, new_trophy(2, "Gold Medal")).await.unwrap().unwrap();
+        insert_trophy(&db, new_trophy(2, "Gold Medal"))
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
     async fn precheck_detects_normalized_duplicates() {
         let db = fresh_db().await;
-        insert_trophy(&db, new_trophy(1, "Gold Medal")).await.unwrap().unwrap();
+        insert_trophy(&db, new_trophy(1, "Gold Medal"))
+            .await
+            .unwrap()
+            .unwrap();
 
         assert_eq!(precheck(&db, 1, "Fresh Name").await.unwrap(), None);
         assert_eq!(
             precheck(&db, 1, "gold medal!").await.unwrap(),
-            Some(CreateError::DuplicateName { name: "gold medal!".into() })
+            Some(CreateError::DuplicateName {
+                name: "gold medal!".into()
+            })
         );
         // Other guilds are unaffected.
         assert_eq!(precheck(&db, 2, "gold medal!").await.unwrap(), None);
@@ -845,9 +1022,15 @@ mod tests {
                 .unwrap();
         }
 
-        assert_eq!(precheck(&db, 1, "One More").await.unwrap(), Some(CreateError::GuildFull));
+        assert_eq!(
+            precheck(&db, 1, "One More").await.unwrap(),
+            Some(CreateError::GuildFull)
+        );
         // Capacity is checked before duplicates (legacy order) and per guild.
-        assert_eq!(precheck(&db, 1, "Trophy 0").await.unwrap(), Some(CreateError::GuildFull));
+        assert_eq!(
+            precheck(&db, 1, "Trophy 0").await.unwrap(),
+            Some(CreateError::GuildFull)
+        );
         assert_eq!(precheck(&db, 2, "One More").await.unwrap(), None);
     }
 

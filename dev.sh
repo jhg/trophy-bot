@@ -29,7 +29,7 @@ case "$action" in
     docker compose run --rm trophybot up
     ;;
   import)
-    docker compose run --rm trophybot import --legacy-db /app/json.sqlite
+    docker compose run --rm trophybot import --legacy-db /app/json.sqlite --images-dir /app/legacy-images --report /app/data/import-report.json
     ;;
   *)
     docker compose down --rmi all

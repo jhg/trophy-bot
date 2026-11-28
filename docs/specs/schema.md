@@ -2,7 +2,7 @@
 
 Column-level schema for the normalized database. SeaORM migrations in `src/migrations/` implement exactly this; any change goes through this document first. Backed by ADR 0002 (normalized 7-table design, hard deletes with FK cascade), ADR 0003 (portable across SQLite/PostgreSQL — no engine-specific SQL), ADR 0004 (UUIDv7 PKs, Discord snowflakes as `i64`), ADR 0005 (normalized-name uniqueness), ADR 0006 (no stored score).
 
-Conventions: all tables carry `created_at` / `updated_at` timestamps maintained by the application (no DB triggers — not portable). **No soft deletes** (`deleted_at` columns from archived drafts are explicitly rejected; deletion is hard + cascade). UUIDs are generated app-side (`uuid` crate, v7).
+Conventions: all tables carry `created_at` / `updated_at` timestamps maintained by the application (no DB triggers — not portable). **No soft deletes** (`deleted_at` columns from earlier drafts are explicitly rejected; deletion is hard + cascade). UUIDs are generated app-side (`uuid` crate, v7).
 
 ## guilds
 
@@ -25,7 +25,7 @@ Conventions: all tables carry `created_at` / `updated_at` timestamps maintained 
 | description | varchar(128) | NOT NULL default text | |
 | emoji | varchar(64) | NOT NULL default "🏆" | |
 | value | integer | NOT NULL, CHECK −999999..999999 | importer rounds the 44 legacy floats (half-away-from-zero, reported) |
-| image | varchar(255) | NULL | opaque filename in `images/` (legacy names kept); NULL = no image |
+| image | varchar(255) | NULL | relative image path `<server_id>/<filename>` under `IMAGES_DIR`; old flat references remain readable; NULL = no image |
 | dedication_user_id | i64 | NULL | |
 | dedication_text | varchar(32) | NULL | set for text-only dedications AND alongside user dedications (stored name) |
 | details | varchar(300) | NOT NULL default text | |
@@ -106,7 +106,7 @@ Legacy counters are imported once as historical record and never used for valida
 - `CHECK` constraints expressed via SeaORM schema API; where unsupported, enforced app-side and documented here.
 - No `SERIAL`, no `plpgsql`, no partial indexes.
 
-## Rejected ideas from archived drafts (do not resurrect)
+## Rejected design ideas
 
 - `SERIAL` integer PKs and integer `trophy_id` FKs → replaced by UUIDv7 (ADR 0004).
 - `awarded_by BIGINT NOT NULL` → must be NULL-able (imports).

@@ -13,6 +13,7 @@ use sea_orm_migration::MigratorTrait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::bot::images;
 use crate::entities::{
     bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies, user_trophies,
 };
@@ -212,9 +213,9 @@ pub async fn backup(db: &DatabaseConnection, path: &Path) -> Result<()> {
         }
         for trophy in batch {
             if let Some(name) = trophy.image {
-                ensure!(plain_image_name(&name), "unsafe image name: {name}");
+                ensure!(images::is_safe_relative_name(&name), "unsafe image name: {name}");
                 if !images.contains_key(&name) {
-                    images.insert(name.clone(), hash_file(&Path::new("images").join(&name))?);
+                    images.insert(name.clone(), hash_file(&images::root().join(&name))?);
                 }
             }
         }
@@ -285,7 +286,7 @@ pub async fn backup(db: &DatabaseConnection, path: &Path) -> Result<()> {
         write_table!(leaderboard_panels::Entity, "leaderboard_panels");
         write_table!(bot_stats::Entity, "bot_stats");
         for (name, meta) in &manifest.images {
-            let file = File::open(Path::new("images").join(name))?;
+            let file = File::open(images::root().join(name))?;
             let mut reader = HashReader {
                 inner: file,
                 hash: Sha256::new(),
@@ -325,9 +326,6 @@ impl<R: Read> Read for HashReader<R> {
         self.hash.update(&buf[..n]);
         Ok(n)
     }
-}
-fn plain_image_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\')
 }
 
 struct CheckedArchive {
@@ -468,7 +466,7 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                             "duplicate trophy name"
                         );
                         if let Some(image) = trophy.image {
-                            ensure!(plain_image_name(&image), "unsafe image name: {image}");
+                            ensure!(images::is_safe_relative_name(&image), "unsafe image name: {image}");
                             image_refs.insert(image);
                         }
                         Ok(())
@@ -537,7 +535,7 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
             } else if let Some(name) = path.strip_prefix("images/") {
                 ensure!(next_table == TABLES.len(), "images appear before tables");
                 ensure!(
-                    plain_image_name(name) && image_seen.insert(name.to_owned()),
+                    images::is_safe_relative_name(name) && image_seen.insert(name.to_owned()),
                     "unexpected or duplicate image: {name}"
                 );
                 let expected = m
@@ -622,7 +620,36 @@ fn env_with_database_url(backup: &[u8], url: &str) -> Result<Vec<u8>> {
         }
     }
     ensure!(found, "backup .env has no DATABASE_URL");
-    Ok(out.into_bytes())
+    // Image roots are local deployment paths, like the database URL.
+    let root = images::root();
+    let mut preserved = String::new();
+    for line in out.lines() {
+        if line.trim_start().starts_with("IMAGES_DIR=") {
+            continue;
+        }
+        preserved.push_str(line);
+        preserved.push('\n');
+    }
+    preserved.push_str(&format!(
+        "IMAGES_DIR='{}'\n",
+        root.display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('\'', "\\'")
+    ));
+    Ok(preserved.into_bytes())
+}
+
+fn env_images_dir(env: &[u8]) -> Result<std::path::PathBuf> {
+    let mut root = None;
+    for item in dotenvy::from_read_iter(env) {
+        let (key, value) = item?;
+        if key == "IMAGES_DIR" {
+            ensure!(root.is_none(), "duplicate IMAGES_DIR in backup .env");
+            root = Some(std::path::PathBuf::from(value));
+        }
+    }
+    Ok(root.unwrap_or_else(|| std::path::PathBuf::from(images::IMAGES_DIR)))
 }
 
 pub struct RestoreOptions {
@@ -639,13 +666,18 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
     );
     let checked = preflight(path)?;
     let archive_path = fs::canonicalize(path)?;
-    if let Ok(image_path) = fs::canonicalize("images") {
+    let images_dir = if opts.use_backup_database_url {
+        env_images_dir(&checked.env)?
+    } else {
+        images::root()
+    };
+    if let Ok(image_path) = fs::canonicalize(&images_dir) {
         ensure!(
             !archive_path.starts_with(image_path),
             "backup archive is inside images/ and would be deleted"
         );
     }
-    let images_dir = Path::new("images");
+    let images_dir = images_dir.as_path();
     if let Ok(metadata) = fs::symlink_metadata(images_dir) {
         ensure!(!metadata.file_type().is_symlink(), "images is a symlink");
         ensure!(metadata.is_dir(), "images is not a directory");
@@ -798,13 +830,14 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
             }
         } else if let Some(name) = path.strip_prefix("images/") {
             ensure!(
-                plain_image_name(name) && restored_images.insert(name.to_owned()),
+                images::is_safe_relative_name(name) && restored_images.insert(name.to_owned()),
                 "unexpected or duplicate image: {name}"
             );
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(images_dir.join(name))?;
+            let mut file = OpenOptions::new().write(true).create_new(true).open({
+                let path = images_dir.join(name);
+                fs::create_dir_all(path.parent().context("image has no parent")?)?;
+                path
+            })?;
             let mut reader = HashReader {
                 inner: &mut entry,
                 hash: Sha256::new(),
@@ -900,6 +933,14 @@ fn write_env(bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_paths_allow_one_server_directory() {
+        assert!(images::is_safe_relative_name("42/abc.png"));
+        assert!(images::is_safe_relative_name("old-flat.png"));
+        assert!(!images::is_safe_relative_name("42/../secret"));
+        assert!(!images::is_safe_relative_name("42/a.png?ex=1"));
+    }
 
     #[test]
     fn backed_up_env_keeps_other_values_but_uses_destination_database() {

@@ -133,6 +133,7 @@ json.sqlite
 *_db.json
 
 images/
+legacy-images/
 
 # Environment config (with secrets)
 
