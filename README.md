@@ -52,9 +52,9 @@ in `dist/`, copies `supervisord.conf`, creates `images/` and `logs/`, and create
 so relative `DATABASE_URL` and `IMAGES_DIR` paths resolve there. Add the copied
 `dist/supervisord.conf` as a program configuration to Supervisor. It runs the bot
 as `www-data`; `release.sh` grants other users read/write access to `images/`
-and `logs/`, and grants only `www-data` read access to `dist/.env` using an ACL
-or its group. The release machine needs `setfacl` or permission to set the
-file's group to `www-data`. Configure the production `DATABASE_URL` for
+and `logs/`, and grants the `www-data` group read access to `dist/.env` without
+write access. Run the release script with permission to change that file's
+group. Configure the production `DATABASE_URL` for
 PostgreSQL before starting the bot.
 
 ### Docker
