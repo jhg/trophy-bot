@@ -8,7 +8,7 @@ against `guilds_db.json` (2,488 valid guild objects / 10,853 trophies / 60,554 a
 Note: 5 of the file's 2,493 top-level keys hold the literal integer `-1` (forgetme tombstones,
 written at `globals.js:380` and special-cased by `getServer` at `globals.js:417-419`) — full
 detail in `data-model-legacy.md`.
-The superseded documents referenced in the discrepancy sections live in `docs/archive/`.
+The superseded documents mentioned in discrepancy sections are no longer kept in this repository.
 
 **Shared dispatcher behavior (applies to all commands below):**
 - Every command is publicly deferred with `interaction.deferReply()` (`events/command.js:14`) — no user command here is ephemeral.

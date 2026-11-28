@@ -1,6 +1,6 @@
 # Utility Commands — Validated Specification
 
-Validated against the actual JavaScript source (`commands/bot/*.js`, `events/command.js`, `events/button.js`, `globals.js`) on 2026-07-07. The JS code is the only source of truth; where DISCORD_COMMANDS_DOCUMENTATION.md or CLAUDE.md disagree with the code, the code wins and the discrepancy is noted. `TrophyBot-Copy/` was ignored. The superseded documents referenced in the discrepancy sections live in `docs/archive/`.
+Validated against the actual JavaScript source (`commands/bot/*.js`, `events/command.js`, `events/button.js`, `globals.js`) on 2026-07-07. The JS code is the source of truth for legacy behavior; where prior drafts disagree with the code, the discrepancy is noted. The superseded drafts are no longer kept in this repository.
 
 ## Shared dispatcher behavior (applies to all commands below)
 

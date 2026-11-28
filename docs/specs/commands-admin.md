@@ -1,7 +1,7 @@
 # Server Administration Commands — Validated Spec
 
 Validated against the actual Node.js source code (discord.js 14.21.0 as resolved by package-lock.json — ^14.6.0 declared in package.json — quick.db 7.1.3) on 2026-07-07.
-Source of truth: `commands/manage/export.js`, `panel.js`, `perms.js`, `rewards.js`, `settings.js` and shared code in `globals.js` / `events/command.js`. Prior markdown docs (DISCORD_COMMANDS_DOCUMENTATION.md, CLAUDE.md) are AI-generated and are corrected here where wrong. The superseded documents referenced in the discrepancy sections live in `docs/archive/`.
+Source of truth for legacy behavior: `commands/manage/export.js`, `panel.js`, `perms.js`, `rewards.js`, `settings.js` and shared code in `globals.js` / `events/command.js`. Prior markdown drafts were corrected where they disagreed with the code and are no longer kept in this repository.
 
 **Shared dispatch behavior (events/command.js):** every command is publicly deferred with `interaction.deferReply()` (command.js:14) — no command in this scope ever replies ephemerally, regardless of code comments. The `imsafe` gate applies ONLY to commands exporting a `permissions` array (command.js:39-44): among this scope that is `/panel` (`['manage_users']`, panel.js:5) and `/rewards` (`['manage_rewards']`, rewards.js:5). `/export`, `/permissions` and `/settings` have no `permissions` field and are NOT gated. When gated and `data.${guild}.imsafe` is falsy, `imsafeWarning()` (globals.js:21-31) is shown instead of running. New guilds are initialized with `imsafe: true` (globals.js:437), so the gate only affects pre-1.4 guilds. A `client.cooldowns` collection is created (events/ready.js:28) but no cooldown enforcement exists in the dispatcher; declared `cooldown` fields are dead.
 

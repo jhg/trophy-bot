@@ -10,7 +10,7 @@ pub mod util;
 
 use anyhow::Result;
 use sea_orm::DatabaseConnection;
-use serenity::all::{ClientBuilder, Command, GuildId};
+use serenity::all::{Command, GuildId};
 use serenity::framework::Framework;
 use serenity::prelude::*;
 
@@ -60,7 +60,7 @@ impl Bot {
         let (panel_shutdown, panel_shutdown_rx) = tokio::sync::watch::channel(false);
         let (activity_ready, activity_events) = tokio::sync::mpsc::unbounded_channel();
 
-        let client = ClientBuilder::from(args)
+        let client = serenity::Client::builder(&args.token, serenity::all::GatewayIntents::GUILDS)
             .activity(serenity::all::ActivityData::watching(
                 i18n::t(&i18n::resolve(None), "activity-startup"),
             ))

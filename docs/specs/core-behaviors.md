@@ -5,8 +5,8 @@ Source of truth: the JavaScript code at `globals.js`, `index.js` and `events/*.j
 declares `^14.6.0` — quick.db 7.1.3), read completely and validated on 2026-07-07.
 The prior markdown docs (CLAUDE.md, DISCORD_COMMANDS_DOCUMENTATION.md,
 COMMANDS_AND_FUNCTIONALITY.md) were AI-generated and contain errors; where they
-disagree with the code, this document wins. `TrophyBot-Copy/` is a backup and was ignored.
-The superseded documents referenced in the discrepancy sections live in `docs/archive/`.
+disagree with the code, this document wins. The legacy source is available in `TrophyBot-Copy/`.
+The superseded documents mentioned in discrepancy sections are no longer kept in this repository.
 
 ## Client & startup
 

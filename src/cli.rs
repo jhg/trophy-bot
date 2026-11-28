@@ -1,8 +1,5 @@
 use clap::Parser;
 use dotenvy::dotenv;
-use serenity::all::{GatewayIntents, Http};
-use serenity::Client;
-use serenity::client::ClientBuilder;
 
 #[derive(Parser)] // Does not implement Debug to avoid leaking sensitive info.
 #[command(version, about, long_about = None)]
@@ -27,7 +24,7 @@ pub struct Cli {
     #[arg(long, env = "DISCORD_BOT_ID")]
     pub bot_id: String,
     #[arg(long, env = "DISCORD_TOKEN")]
-    token: String, // Avoid to make it public for security reasons.
+    pub(crate) token: String, // Accessible only inside the crate.
 
     // Subcommand migrate
     #[command(subcommand)]
@@ -53,21 +50,5 @@ impl Cli {
         }
 
         args
-    }
-}
-
-// This keeps the token private and avoids accidental logging, at least in our code.
-
-impl From<&Cli> for Http {
-    #[inline]
-    fn from(args: &Cli) -> Self {
-        Http::new(&args.token)
-    }
-}
-
-impl From<&Cli> for ClientBuilder {
-    #[inline]
-    fn from(args: &Cli) -> Self {
-        Client::builder(&args.token, GatewayIntents::GUILDS)
     }
 }

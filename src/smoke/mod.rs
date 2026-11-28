@@ -133,7 +133,7 @@ pub async fn run(cli: &Cli) -> Result<()> {
         cli.test_guild_id
             .context("TEST_GUILD_ID must be set — the smoke flow runs against the test guild")?,
     );
-    let http = Http::from(cli);
+    let http = Http::new(&cli.token);
     let bot_id = http
         .get_current_user()
         .await
