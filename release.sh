@@ -9,6 +9,7 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=native" \
 
 release_dir="$repo_dir/dist"
 mkdir -p "$release_dir/images" "$release_dir/logs"
+chmod -R o+rwX "$release_dir/images" "$release_dir/logs"
 mv "$repo_dir/target/release/trophy-bot" "$release_dir/trophy-bot"
 cp "$repo_dir/supervisord.conf" "$release_dir/supervisord.conf"
 

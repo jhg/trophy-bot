@@ -50,8 +50,12 @@ Run `./release.sh` on the deployment machine. It builds a CPU-optimized binary
 in `dist/`, copies `supervisord.conf`, creates `images/` and `logs/`, and creates
 `.env` from `.env.example` only if it is missing. Run the bot from that directory
 so relative `DATABASE_URL` and `IMAGES_DIR` paths resolve there. Add the copied
-`dist/supervisord.conf` as a program configuration to Supervisor; run Supervisor
-under a dedicated deployment user with write access to `dist/` and its data.
+`dist/supervisord.conf` as a program configuration to Supervisor. It runs the bot
+as `www-data`; `release.sh` grants other users read/write access to `images/`
+and `logs/`. Ensure `www-data` can read `dist/.env`. If using the default SQLite
+URL, it must also be able to write `dist/` to create the database and journal;
+use filesystem ownership or an ACL for that rather than making the release
+directory world-writable.
 
 ### Docker
 
