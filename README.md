@@ -46,15 +46,17 @@ Other CLI subcommands: `status` / `down` / `fresh` / `refresh` / `reset` (schema
 
 ### Release with Supervisor
 
-Run `release.sh` as root on the VPS. It builds a CPU-optimized binary
+Run `release.sh` on the deployment machine. It builds a CPU-optimized binary
 in `dist/`, copies `supervisord.conf`, creates `images/` and `logs/`, and creates
 `.env` from `.env.example` only if it is missing. Run the bot from that directory
 so relative `DATABASE_URL` and `IMAGES_DIR` paths resolve there. Add the copied
 `dist/supervisord.conf` as a program configuration to Supervisor. It runs the bot
-as `www-data`; `release.sh` assigns `dist/` recursively to `www-data:www-data`,
-removes access for other users, leaves the binary, configuration and `.env`
-read-only, and makes `images/` and `logs/` writable by `www-data`. Configure
-the production `DATABASE_URL` for PostgreSQL before starting the bot.
+as `www-data`. When that user exists, run `release.sh` as root: it assigns
+`dist/` recursively to `www-data:www-data`, removes access for other users,
+leaves the binary, configuration and `.env` read-only, and makes `images/` and
+`logs/` writable by `www-data`. On machines without `www-data`, it skips those
+ownership and permission changes. Configure the production `DATABASE_URL` for
+PostgreSQL before starting the bot.
 
 ### Docker
 

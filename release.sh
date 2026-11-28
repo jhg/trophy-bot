@@ -1,12 +1,8 @@
 #!/bin/sh
 set -eu
 
-if [ "$(id -u)" -ne 0 ]; then
-  printf '%s\n' 'Run release.sh as root on the VPS to assign dist/ to www-data.' >&2
-  exit 1
-fi
-if ! id www-data >/dev/null 2>&1; then
-  printf '%s\n' 'The www-data user is required on the VPS.' >&2
+if id www-data >/dev/null 2>&1 && [ "$(id -u)" -ne 0 ]; then
+  printf '%s\n' 'Run release.sh as root when www-data exists to assign dist/ to it.' >&2
   exit 1
 fi
 
@@ -24,10 +20,12 @@ cp "$repo_dir/supervisord.conf" "$release_dir/supervisord.conf"
 if [ ! -e "$release_dir/.env" ]; then
   cp "$repo_dir/.env.example" "$release_dir/.env"
 fi
-chown -R www-data:www-data "$release_dir"
-chmod -R o-rwx "$release_dir"
-chmod -R u+rwX "$release_dir/images" "$release_dir/logs"
-chmod 550 "$release_dir" "$release_dir/trophy-bot"
-chmod 440 "$release_dir/.env" "$release_dir/supervisord.conf"
+if id www-data >/dev/null 2>&1; then
+  chown -R www-data:www-data "$release_dir"
+  chmod -R o-rwx "$release_dir"
+  chmod -R u+rwX "$release_dir/images" "$release_dir/logs"
+  chmod 550 "$release_dir" "$release_dir/trophy-bot"
+  chmod 440 "$release_dir/.env" "$release_dir/supervisord.conf"
+fi
 
 rm -rf "$repo_dir/target"
