@@ -1,11 +1,61 @@
 # Repository Guidelines
 
-Canonical guidance is maintained in [CLAUDE.md](CLAUDE.md) (project overview, development rules, how to run). Validated documentation — command specs, legacy data model, migration plan and architecture decisions — lives under [docs/](docs/README.md); start with the complete command index at [docs/specs/README.md](docs/specs/README.md).
+## Project
 
-Key rules:
+Trophy Bot is a Discord gamification bot: server admins create trophies and
+award them to members; leaderboards and score-threshold roles provide rewards.
+This repository contains the Rust rewrite (Serenity, Poise, SeaORM). The legacy
+Node.js source under `TrophyBot-Copy/` is a behavioral reference, not runtime
+code. Do not use `docs/archive/` as a source; it contains superseded documents.
+
+## Sources of truth
+
+- Start with `docs/specs/README.md` for the complete command index.
+- Use `docs/specs/rust-parity-plan.md` for intended parity, bug fixes, behavior
+  changes, and cutover criteria; use the per-area specs for detailed behavior.
+- Use `docs/specs/schema.md` for the database schema and `docs/specs/migration-import.md`
+  for legacy data conversion. Architecture decisions live under `docs/adr/`.
+- Validate legacy claims against `TrophyBot-Copy/` when needed. Spec citations
+  to JavaScript files refer to that directory.
+
+## Development rules
 
 - Run `cargo test` after every code change.
-- Use the `log` crate, never `println!`/`eprintln!`; keep `main` minimal and code modular.
-- Schema changes only via SeaORM migrations (`src/migrations/`), portable across SQLite (dev) and PostgreSQL (prod).
-- The legacy Node.js source lives only under `TrophyBot-Copy/` (behavioral reference; spec citations map to its layout); `docs/archive/` must never be used as a source.
-- `json.sqlite`, `bot_db.json`, `guilds_db.json` and `images/` are git-excluded production data: only the importer uses them; regular tests must not depend on them (`cargo test -- --ignored` for snapshot validations).
+- Use the `log` crate in bot code, never `println!` or `eprintln!`. Keep `main`
+  minimal and put behavior in focused modules and functions.
+- Put every user-facing string through `src/i18n.rs` and the Fluent catalogs in
+  `locales/`; do not construct user-facing text with `format!`. See
+  `docs/specs/i18n.md`.
+- Change the schema only through SeaORM migrations in `src/migrations/` using
+  the schema API. Migrations must work on SQLite (development) and PostgreSQL
+  (production); do not use raw SQL for schema changes.
+- Keep regular tests independent of git-excluded production snapshots.
+
+## Running and validation
+
+- `cargo run` starts the bot. Set `DISCORD_TOKEN`, `DISCORD_BOT_ID`, and
+  `DATABASE_URL` through the environment or `.env`; `TEST_GUILD_ID`, shard
+  options, and `--debug` are available for development.
+- `cargo run -- up` applies pending migrations; `status`, `down`, `fresh`,
+  `refresh`, and `reset` are separate subcommands. `fresh` drops all tables;
+  check `DATABASE_URL` before running a destructive migration command. The
+  URL scheme selects `sqlite://` or `postgres://`.
+- `SHARD_START` and `SHARD_END` select the local shard range. In Serenity
+  0.12.5, `SHARD_END` is inclusive; defaults `0` through `3` start all four
+  shards declared by `SHARD_TOTAL=4`.
+- `cargo run -- import --legacy-db ./json.sqlite` imports the legacy snapshot
+  into an empty target database. Review its report and the migration runbook.
+- `cargo run -- smoke` exercises the test-guild flow with Discord and a
+  disposable database; it requires the legacy snapshot and test credentials.
+- `cargo run -- backup <file.tar.zst>` creates a portable full backup while the
+  bot runs. `cargo run -- restore <file.tar.zst> --replace` restores it into the
+  configured database after stopping the bot. See `docs/specs/backup-restore.md`.
+- `cargo test -- --ignored` runs snapshot validations only where the excluded
+  production data is available.
+
+## Git-excluded data
+
+`json.sqlite` is the read-only quick.db snapshot used by the importer;
+`bot_db.json` and `guilds_db.json` are inspection exports. `images/` contains
+trophy images used by the importer and by the running bot. These files are not
+in Git. Regular `cargo test` must not depend on them.
