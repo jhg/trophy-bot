@@ -26,7 +26,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15);
 /// variant to its own localized error message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageError {
-    /// Content type is not png/jpg/jpeg/gif.
+    /// Content type is not PNG, JPEG, GIF, WebP or AVIF.
     UnsupportedType,
     /// Declared size exceeds [`MAX_IMAGE_BYTES`].
     TooLarge,
@@ -37,7 +37,8 @@ pub enum ImageError {
 /// The check uses the Discord-reported `content_type` (not the filename, F3:
 /// the legacy extension-from-filename check was spoofable) and the declared
 /// byte size. Accepted types: `image/png`, `image/jpeg` (+ the non-standard
-/// `image/jpg`), `image/gif`; parameters after `;` are ignored.
+/// `image/jpg`), `image/gif`, `image/webp`, `image/avif`; parameters after
+/// `;` are ignored.
 pub fn validate(content_type: Option<&str>, size: u32) -> Result<&'static str, ImageError> {
     let normalized = content_type
         .map(|ct| ct.split(';').next().unwrap_or(ct).trim().to_ascii_lowercase());
@@ -45,6 +46,8 @@ pub fn validate(content_type: Option<&str>, size: u32) -> Result<&'static str, I
         Some("image/png") => "png",
         Some("image/jpeg") | Some("image/jpg") => "jpg",
         Some("image/gif") => "gif",
+        Some("image/webp") => "webp",
+        Some("image/avif") => "avif",
         _ => return Err(ImageError::UnsupportedType),
     };
     if size > MAX_IMAGE_BYTES {
@@ -139,6 +142,8 @@ mod tests {
         assert_eq!(validate(Some("image/jpeg"), 1), Ok("jpg"));
         assert_eq!(validate(Some("image/jpg"), 1), Ok("jpg"));
         assert_eq!(validate(Some("image/gif"), 1), Ok("gif"));
+        assert_eq!(validate(Some("image/webp"), 1), Ok("webp"));
+        assert_eq!(validate(Some("image/avif"), 1), Ok("avif"));
     }
 
     #[test]
@@ -150,7 +155,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_unsupported_or_missing_content_types() {
-        assert_eq!(validate(Some("image/webp"), 1), Err(ImageError::UnsupportedType));
+        assert_eq!(validate(Some("image/svg+xml"), 1), Err(ImageError::UnsupportedType));
         assert_eq!(validate(Some("text/html"), 1), Err(ImageError::UnsupportedType));
         assert_eq!(validate(Some("application/octet-stream"), 1), Err(ImageError::UnsupportedType));
         assert_eq!(validate(None, 1), Err(ImageError::UnsupportedType));
