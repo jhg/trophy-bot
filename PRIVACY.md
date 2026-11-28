@@ -1,7 +1,10 @@
 # Privacy Policy
 
-[Trophy Bot](https://github.com/jhg/trophy-bot) does **not** save any personal info
- about you, and can't read messages from users anyway.
+[Trophy Bot](https://github.com/jhg/trophy-bot) does not read messages from users and
+does not collect personal details such as your email address or real name. The only
+identifier linked to you that we store is your Discord user ID, and only to make the
+trophy features work: recording who created a trophy, who received an award, who
+granted it, and who a trophy is dedicated to.
 
 ## What data is handled by Trophy Bot?
 
