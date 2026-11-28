@@ -7,7 +7,9 @@
 //!    [`IMAGES_DIR`] as `{guild_id}/{trophy_uuid}.{ext}` (see [`filename`]);
 //! 3. [`remove`] for best-effort cleanup when a later DB step fails.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(test)]
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
