@@ -87,7 +87,7 @@ async fn add(
     #[min = 1]
     requirement: i64,
 ) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
     let mention = format!("<@&{}>", role.id.get());
 
@@ -188,7 +188,7 @@ async fn remove(
     #[autocomplete = "autocomplete_reward_role"]
     role: String,
 ) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
 
     let Some(role_id) = parse_role_ref(&role) else {
@@ -261,7 +261,7 @@ async fn remove(
 /// Clears all rewards in this server.
 #[poise::command(slash_command, guild_only)]
 async fn clear(ctx: Context<'_>) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
 
     match clear_rewards(&ctx.data().db, guild_id).await? {
@@ -291,7 +291,7 @@ async fn list(
     ctx: Context<'_>,
     #[description = "Page to look at"] page: Option<i64>,
 ) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
     let db = &ctx.data().db;
     let author_id = i64::try_from(ctx.author().id.get())?;
@@ -701,10 +701,6 @@ async fn hierarchy_context(
             if is_role_below(best, candidate) { candidate } else { best }
         });
     Ok(HierarchyContext { is_owner: guild.owner_id == ctx.author().id, caller_top })
-}
-
-fn require_guild_id(ctx: &Context<'_>) -> Result<i64, Error> {
-    Ok(util::require_guild_id(ctx)?.get() as i64)
 }
 
 #[cfg(test)]

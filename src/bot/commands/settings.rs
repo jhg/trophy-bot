@@ -126,7 +126,7 @@ async fn leaderboard_format(
 /// List all settings of the server
 #[poise::command(slash_command, guild_only)]
 async fn list(ctx: Context<'_>) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     // Clone the name out before any await: GuildRef borrows the cache.
     let guild_name = ctx.guild().map(|guild| guild.name.clone());
     let locale = util::locale(&ctx);
@@ -399,7 +399,7 @@ pub(crate) async fn set_setting(
 // ---------------------------------------------------------------------------
 
 async fn apply_set(ctx: Context<'_>, setting: Setting, chosen: Option<i16>) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
     let index = effective_index(setting, chosen);
 
@@ -413,10 +413,6 @@ async fn apply_set(ctx: Context<'_>, setting: Setting, chosen: Option<i16>) -> R
         .description(render_set_confirmation(&locale, setting, index))
         .colour(util::COLOR_SUCCESS);
     util::reply_embed(ctx, embed, false).await
-}
-
-fn require_guild_id(ctx: &Context<'_>) -> Result<i64, Error> {
-    Ok(util::require_guild_id(ctx)?.get() as i64)
 }
 
 #[cfg(test)]
