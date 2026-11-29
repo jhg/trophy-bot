@@ -26,7 +26,7 @@ help-description =
     • `/settings` — configure the bot for this server
     • `/rewards` — automatic role rewards based on score
     • `/panel` — auto-updating leaderboard panel
-    • `/export` — export your server's data
+    • `/export` — export your server's data (requires Administrator)
 
     Who can use each command is controlled by Discord itself: open **Server Settings → Integrations → { $bot_name } Bot** to allow or deny commands per role, member or channel.
 
