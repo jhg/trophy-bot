@@ -1,7 +1,7 @@
-# Server Administration Commands — Validated Spec
+# Legacy Node administration commands
 
-Validated against the actual Node.js source code (discord.js 14.21.0 as resolved by package-lock.json — ^14.6.0 declared in package.json — quick.db 7.1.3) on 2026-07-07.
-Source of truth for legacy behavior: `commands/manage/export.js`, `panel.js`, `perms.js`, `rewards.js`, `settings.js` and shared code in `globals.js` / `events/command.js`. Prior markdown drafts were corrected where they disagreed with the code and are no longer kept in this repository.
+Historical Node behavior, validated against `TrophyBot-Copy/`. For the Rust bot,
+see [current behavior](rust-parity-plan.md).
 
 **Shared dispatch behavior (events/command.js):** every command is publicly deferred with `interaction.deferReply()` (command.js:14) — no command in this scope ever replies ephemerally, regardless of code comments. The `imsafe` gate applies ONLY to commands exporting a `permissions` array (command.js:39-44): among this scope that is `/panel` (`['manage_users']`, panel.js:5) and `/rewards` (`['manage_rewards']`, rewards.js:5). `/export`, `/permissions` and `/settings` have no `permissions` field and are NOT gated. When gated and `data.${guild}.imsafe` is falsy, `imsafeWarning()` (globals.js:21-31) is shown instead of running. New guilds are initialized with `imsafe: true` (globals.js:437), so the gate only affects pre-1.4 guilds. A `client.cooldowns` collection is created (events/ready.js:28) but no cooldown enforcement exists in the dispatcher; declared `cooldown` fields are dead.
 
@@ -34,10 +34,6 @@ Source of truth for legacy behavior: `commands/manage/export.js`, `panel.js`, `p
 - QUIRK: Debug leftover `console.log(file)` (export.js:34).
 - QUIRK: Filename is unique per guild but not per invocation; concurrent exports of the same guild race on the same temp file (export.js:21).
 - QUIRK: The export is the raw legacy structure (includes internal keys like `trophies.current`, `restapi`, deprecated `permissions`), not a clean user-facing format.
-
-**Discrepancies with prior docs:** DISCORD_COMMANDS_DOCUMENTATION.md is essentially correct here; neither doc mentions that the "user-only visibility" intent is not actually implemented.
-
-**Rust target:** Keep as Administrator-only. Produce a JSON export of the guild's normalized data (guild row, trophies, user_trophies, guild_settings, role_rewards, leaderboard_panels) via SeaORM queries — not a raw DB dump. Send with Poise's ephemeral reply to actually fulfill the original intent. Build the JSON in memory (`serenity::CreateAttachment::bytes`), no temp files.
 
 ---
 
@@ -86,11 +82,6 @@ Source of truth for legacy behavior: `commands/manage/export.js`, `panel.js`, `p
 - QUIRK: With ~2,500 guilds, a full `updatePanels` cycle takes ~42+ minutes (60 s + 1 s per guild), so "periodic" refresh is much slower than 60 s in practice.
 - QUIRK: `/panel delete` reports success even when no panel existed.
 
-**Discrepancies with prior docs:**
-- CLAUDE.md: "Updates automatically when scores change" — FALSE; updates only via the background loop.
-- CLAUDE.md: "Only one panel per server allowed" — not validated/enforced, only overwritten.
-
-**Rust target:** Keep one panel per guild via the `leaderboard_panels` table (unique guild_id). On create: delete/replace the old panel message; on delete: attempt to delete the message. Update panels on score change (award/revoke/clear) plus a periodic reconciliation task. The updater removes a stale record only when the channel is accessible and Discord confirms the message is absent; otherwise it retains the record for retry. Compute the leaderboard on the fly with a SQL aggregate (scores are always computed, never stored).
 
 ---
 
@@ -110,10 +101,6 @@ Source of truth for legacy behavior: `commands/manage/export.js`, `panel.js`, `p
 **Edge cases, quirks and bugs:**
 - QUIRK: The full option/choice UI is still exposed to users even though inputs are ignored.
 - QUIRK: The dead code uses camel-less keys (`manageusers`) as choice values but snake_case (`manage_users`) in the DB — a naming inconsistency deliberately bridged by the dead code, not a mapping bug: choice values like `manageusers` are matched via `checkName` (perms.js:89,121,153) and read/write the snake_case DB keys `manage_users` etc. (perms.js:93-116).
-
-**Discrepancies with prior docs:** both docs correctly say it only shows a deprecation notice. CLAUDE.md's command list still shows `/permissions add - Add permissions to a role.` etc. as if functional (marked DEPRECATED in one list, not in the other).
-
-**Rust target:** Do NOT reimplement. Register `/permissions` (or drop it entirely) with only a static deprecation/informational reply pointing to Discord's native Integrations permissions. No table needed; do not migrate `data.${guild}.permissions`.
 
 ---
 
@@ -159,7 +146,7 @@ Source of truth for legacy behavior: `commands/manage/export.js`, `panel.js`, `p
 
 ### /rewards list
 
-**Current behavior (validated):** reads caller's stored score `data.${guild}.users.${author}.trophyValue` (?? 0) (rewards.js:188); builds `**:medal: {requirement}**\n<@&{role}>` lines; paginates 5 per page via `getPage` (rewards.js:201, globals.js:592-600, page clamped to [1, last]); embed titled `{guildName}'s Role Rewards` with "Your score" in the description (rewards.js:203-207). No page indicator in the footer. The embed field value is built as `'​' + pages.list.join('\n')` (rewards.js:207) — a zero-width space prefix — with each entry carrying its own trailing newline (rewards.js:198), so entries render double-spaced. With ZERO rewards the command still succeeds, rendering a field whose value is just the zero-width space. Rewrite note: Discord rejects empty embed field values (400), so the Rust version needs an explicit empty-state message instead of relying on the `​` trick.
+**Current behavior (validated):** reads caller's stored score `data.${guild}.users.${author}.trophyValue` (?? 0) (rewards.js:188); builds `**:medal: {requirement}**\n<@&{role}>` lines; paginates 5 per page via `getPage` (rewards.js:201, globals.js:592-600, page clamped to [1, last]); embed titled `{guildName}'s Role Rewards` with "Your score" in the description (rewards.js:203-207). No page indicator in the footer. The embed field value is built as `'​' + pages.list.join('\n')` (rewards.js:207) — a zero-width space prefix — with each entry carrying its own trailing newline (rewards.js:198), so entries render double-spaced. With ZERO rewards the command still succeeds, rendering a field whose value is just the zero-width space.
 
 **Role application (context, globals.js:169-235 `doRewardRoles`):** called from `/award`, `/revoke`, `/clear` only — never from `/rewards`. Requires bot MANAGE_ROLES; iterates rewards (sorted desc), grants the highest met reward, and with `stack_roles == 0` grants all met rewards, otherwise removes lower ones; removes rewards no longer met. `stack_roles` is read raw with `config?.stack_roles ?? 1` (globals.js:197), not via `getSetting`. Additions are applied BEFORE removals (globals.js:233-234: `member.roles.add(award)` then `member.roles.remove(remove)`), so a role appearing in BOTH lists ends up REMOVED. BUG (suppression): combined with the duplicate-role check bug at rewards.js:96, a duplicated reward role (7 guilds in production) landed in both lists whenever any of its tiers was met, and in the remove list otherwise — so it was effectively ALWAYS stripped, never held (under default `stack_roles == 1`). The Rust reward engine computes one final target role set per user, eliminating the ordering hazard.
 
@@ -181,14 +168,9 @@ Source of truth for legacy behavior: `commands/manage/export.js`, `panel.js`, `p
 - QUIRK: removing/clearing rewards never retro-updates members' roles (explicitly stated in the remove footer); roles change only on the next award/revoke/clear of each user.
 - QUIRK (probable v14 regression, globals.js:171-182): `guild.me` does not exist in discord.js v14 (fetch fallback saves it), and `permissions.has('MANAGE_ROLES')` uses a v13 flag name — in v14 this throws and the `catch` silently aborts `doRewardRoles`, meaning role rewards are never applied in the current deployment — EXCEPT in guilds where the bot has Administrator, since v14's `has()` short-circuits on Administrator before resolving the invalid flag string and role rewards work there (see core-behaviors.md).
 
-**Discrepancies with prior docs:**
-- The command description string bug is noted in DISCORD_COMMANDS_DOCUMENTATION.md, but CLAUDE.md reproduces "`/rewards add` - Add permissions to a role." as if it were the intended description.
 - Both docs claim "Maximum 20 reward roles" — code allows 21.
 - Both docs claim "Cannot add duplicate role or requirement" — duplicate role is not actually prevented.
 - Both docs claim role-hierarchy enforcement ("User cannot add role higher than their highest role unless owner") — the check is dead code.
-- DISCORD_COMMANDS_DOCUMENTATION.md's "rewards sorted by requirement (descending)" and "5 per page" are correct.
-
-**Rust target:** `role_rewards` table (guild_id, role_id UNIQUE per guild, requirement, CHECK requirement >= 1; UNIQUE(guild_id, requirement) if we keep that rule). Enforce a true max of 20. Fix the hierarchy check (compare positions, bypass for guild owner). Allow removing rewards for deleted roles (operate on stored IDs). Apply/reconcile roles from computed on-the-fly scores whenever rewards change, and use correct Serenity permission checks so rewards actually work.
 
 ---
 
@@ -238,9 +220,3 @@ Source of truth for legacy behavior: `commands/manage/export.js`, `panel.js`, `p
 - QUIRK: name matching is substring-based and first-match-wins — e.g. `value:"mention"` on Leaderboard Format matches option 1 "Mention", but on Dedication Display it matches "Always Mention" (index 0), not "Mention Only in Server".
 - QUIRK: numeric values are 1-based for users while 0-based indexes are stored; `parseInt("2abc")` is accepted as 2.
 - QUIRK: not imsafe-gated even though it is a management command.
-
-**Discrepancies with prior docs:**
-- CLAUDE.md's "Guild Settings" bullet list is misleading/wrong: it phrases `stack_roles` as "0=Stack All, 1=Only Highest", `hide_unused_trophies` as "0=Hide, 1=Show", `hide_quit_users` as "0=Hide, 1=Show" without defaults, while elsewhere implying different behavior; the validated defaults are the table above (2, 1, 1, 0, 0). DISCORD_COMMANDS_DOCUMENTATION.md's "Global Settings Reference" matches the code.
-- CLAUDE.md claims "'imsafe' mode required for management commands" — `/settings` (and `/export`) are not gated.
-
-**Rust target:** `guild_settings` table with typed columns (or key/index pairs) seeded with the validated defaults above; treat missing rows as defaults exactly like `getSetting`. Use Poise choice parameters for both setting and value (per-setting value choices or an autocomplete), eliminating the 1-based/substring parsing quirks. Keep "omit value = reset to default".

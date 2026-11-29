@@ -1,14 +1,8 @@
-# User-Facing Commands — Validated Specification
+# Legacy Node user commands
 
-Validated against the JavaScript source code (the ONLY source of truth) on 2026-07-07.
-Files audited in full: `commands/users/leaderboard.js`, `commands/users/show.js`,
-`commands/users/trophies.js`, `commands/users/trophystats.js`, plus the shared helpers in
-`globals.js` and the dispatcher `events/command.js`. Production data shapes were verified
-against `guilds_db.json` (2,488 valid guild objects / 10,853 trophies / 60,554 award entries).
-Note: 5 of the file's 2,493 top-level keys hold the literal integer `-1` (forgetme tombstones,
-written at `globals.js:380` and special-cased by `getServer` at `globals.js:417-419`) — full
-detail in `data-model-legacy.md`.
-The superseded documents mentioned in discrepancy sections are no longer kept in this repository.
+Historical Node behavior, validated against `TrophyBot-Copy/`. Snapshot counts
+below refer to 2025 data, not the latest import. For the Rust bot, see
+[current behavior](rust-parity-plan.md).
 
 **Shared dispatcher behavior (applies to all commands below):**
 - Every command is publicly deferred with `interaction.deferReply()` (`events/command.js:14`) — no user command here is ephemeral.
@@ -62,20 +56,6 @@ Note: `updatePanel` (`globals.js:602-656`) contains a copy-pasted duplicate of t
 - **QUIRK — "Total server score" is not the server total**: it is the sum of currently *visible* rows only, so it changes when members leave (with hide_quit_users) and never counts zero-score users.
 - **QUIRK — quit detection is cache-dependent**: `isInServer` only checks the member cache; `attemptFetchIfCacheCleared`'s heuristic (`keys.length > cacheUsers`) can skip the fetch when the cache is partially populated but larger than the DB user count, silently hiding present members or showing absent ones. The dispatcher also fires `AttemptToFetchUsers(client)` un-awaited on EVERY command (`events/command.js:24`, `globals.js:482-496`): when the day-of-month changes it fetches ALL members of ALL guilds, so `isInServer`/`hide_quit_users` accuracy is bounded by this at-most-daily global refresh.
 
-### Discrepancies with prior docs
-- DISCORD_COMMANDS_DOCUMENTATION.md claims "Medal emojis for top positions" / CLAUDE.md claims "validated page ranges" — rank/medal computation is NOT validated against the clamped page (bug above).
-- Prior docs describe `attemptFetchIfCacheCleared` as "Refresh user cache" — it is a conditional heuristic, not a refresh.
-- Prior docs say the description shows "Total server score" — it is actually the visible-rows-only sum.
-- No prior doc mentions that zero-score users are excluded or that non-mention formats crash on departed users.
-
-### Rust target
-- Compute scores as `SUM(trophies.value)` via JOIN over `user_trophies` (no stored `trophyValue`); one SQL query with `ORDER BY score DESC LIMIT 10 OFFSET ...`.
-- Fix rank numbering: derive ranks from the clamped page. Keep 10/page and 🥇🥈🥉 for global ranks 1-3.
-- Decide explicitly whether zero-score users appear (recommended: include users with at least one award, even at 0, and document it as a deliberate change).
-- `hide_quit_users`: resolve membership via Serenity's cache with HTTP fallback per page (only 10 lookups), and NEVER let a failed member fetch abort the command — fall back to mention/`Unknown User`.
-- Total server score should be a real aggregate, independent of display filters (or clearly labeled).
-- The panel renderer must share this code path (no duplication as in `globals.js:602-656`).
-
 ---
 
 ## /show
@@ -119,48 +99,9 @@ Permissions: none. Cooldown: none. Reply: public embed, possibly with a file att
 - **QUIRK — stored full-URL images (verified in production)**: 195 of 10,853 trophies store a full `https://cdn.discordapp.com/...` URL in `image` instead of a local filename. Discord CDN attachment URLs now expire, so those embeds render broken images. 2,693 store local filenames; 7,965 store `null` (default image used).
 - **QUIRK — dedication object assumed present**: `dedication.name` (`show.js:55`) would throw if a trophy lacked the `dedication` object; verified that all 10,853 production trophies have it, but the importer must not produce rows without it.
 
-### Discrepancies with prior docs
-- DISCORD_COMMANDS_DOCUMENTATION.md's dedication table says config 1 returns the "username string" — in reality it always returns the stored dedication name (v14 `GuildMember.username` bug).
-- Prior docs describe trophy resolution as "name or ID" but never mention the substring/normalization matching, the lowest-ID tie-break, the raw-key ID-resolution semantics (including the empty-normalization match-everything case), or the dot-path traversal.
-- Prior docs do not mention that `image` may hold a full CDN URL in real data (they describe only filename-or-null).
-
-### Rust target
-- Trophies are identified by NAME only (unique per guild) with slash-command autocomplete; drop numeric-ID resolution, substring fuzzing, and the `Trophy ID` footer (internal UUIDv7 IDs are never user-facing).
-- Keep: default trophy image, value field always shown, "Signed by" mention, the three dedication modes — but implement mode 1 correctly (live username via member/user fetch, fallback to stored dedication text).
-- Image serving must not fail on a missing file: gracefully fall back to the default image and log — never leave the reply hanging and never crash the process.
-- Importer note: for the 195 trophies whose `image` is a Discord CDN URL, attempt download at migration time; on failure store NULL (default image) — do not carry expiring URLs into the new schema.
-
 ---
 
 ## /trophies
-
-### Rust navigation
-
-The Rust bot keeps the optional `page` argument on both subcommands and adds
-public previous/next buttons when more than one page exists. Any member who
-can interact with the message may navigate it; `/trophies user` keeps the
-original target user. Each press reloads the data and edits the same message,
-clamping the requested page if the list has become shorter. Buttons do not
-inherit custom application-command restrictions configured in Discord's
-Integrations UI. Navigation buttons carry the resolved locale of the original
-command interaction, so another member pressing them does not change the
-message language. This currently resolves to `en-US`, the only catalog.
-
-For `/trophies guild`, every public page follows the server's
-`hide_unused_trophies` setting. The former manager exemption is not applied to
-public replies: otherwise any member pressing a shared button could expose
-the hidden trophies. This is a deliberate Rust behavior change.
-
-### `/holders` (Rust only)
-
-`/holders trophy [page]` is a public guild command. Trophy selection uses the
-same exact normalized-name lookup and autocomplete as `/show`. It lists distinct
-users who hold the trophy, with a copy count per user, ordered by count
-descending and then user ID ascending. Rows use mentions, so users who have
-left the server remain visible without per-user HTTP lookups. The list has 10
-users per page and shares the public previous/next buttons and fixed original
-message locale with `/trophies`. A removed trophy yields a clear empty state
-on the next button press. No database migration is needed.
 
 Parent command "See a list of trophies." with two subcommands (`trophies.js:5-18`). No permissions, no cooldown, public replies.
 
@@ -194,15 +135,6 @@ Lists a user's earned trophies, aggregated by type with counts, plus their total
 - **QUIRK — fallback is the invoker's name**: even when it "works", the `notfound` fallback passed is the *command invoker's* username, not the target user's.
 - **QUIRK**: querying a user with no data shows "Total score: **0**" and "No trophies yet." (defaults at `trophies.js:34,36,81`).
 
-#### Discrepancies with prior docs
-- Prior docs say duplicates render "e.g. _x3_" — correct, but they omit that a single award also renders `_x1_`, that positive values get a `+` prefix, and that zero-value trophies show no value.
-- No prior doc mentions the silent skipping of orphaned trophy IDs or the `undefined`-title bug.
-
-#### Rust target
-- Score and per-trophy counts come from SQL (`SUM`/`COUNT` grouped join on `user_trophies × trophies`); orphans cannot exist thanks to FK + CASCADE, so list and total always agree.
-- Keep: aggregation with `xN` counts, value-descending order, 10/page, `+` prefix and zero-value omission (cosmetic parity).
-- Resolve the target's display name from the interaction's resolved user data (Poise gives the `User` object directly) — no fetch-failure title bug possible.
-
 ### /trophies guild
 
 #### Purpose
@@ -233,22 +165,10 @@ Lists all trophies defined in the server, optionally hiding never-awarded ones.
 - **QUIRK — O(users × trophies) scan** of every award array for the unused filter; slow for large guilds.
 - Sorting reads `object[b].value` for every comparison; a trophy object that is somehow not an object would throw (not observed in production data).
 
-#### Discrepancies with prior docs
-- DISCORD_COMMANDS_DOCUMENTATION.md claims "Checks if user has manage_trophies permission / is administrator" and "Different views based on user permissions" — both checks are dead code (bugs above); in practice the setting alone decides, for everyone.
-- CLAUDE.md's `hide_unused_trophies` description ("affects non-managers viewing guild trophies") describes the intent, not the actual behavior.
-
-#### Rust target
-- One SQL query: trophies of guild ordered by value DESC; "unused" = `NOT EXISTS (SELECT 1 FROM user_trophies ...)` — no full scans.
-- Implement the intended exemption correctly: viewers with Manage Guild (or Administrator) always see unused trophies; the deprecated custom `manage_trophies` roles are NOT carried over (deprecated in JS, and non-functional here anyway).
-- Decide whether "Total trophies created" counts hidden trophies (recommended: show the visible count, or both).
-- Keep 10/page and the row format.
-
----
-
 ## /trophystats — NOT TO IMPLEMENT
 
 Confirmed: `commands/users/trophystats.js` is a completely empty file (0 bytes). It is
 loaded by `fetchModules` like any other `.js` file, but since `require` of an empty module
 yields `{}` with no `data.name`, it is skipped and never registered as a command
 (`globals.js:308-313`). It has never been functional and must not be implemented in the
-Rust rewrite. (Prior docs agree on this point.)
+Rust rewrite.

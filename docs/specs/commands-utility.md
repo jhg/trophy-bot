@@ -1,6 +1,7 @@
-# Utility Commands — Validated Specification
+# Legacy Node utility commands
 
-Validated against the actual JavaScript source (`commands/bot/*.js`, `events/command.js`, `events/button.js`, `globals.js`) on 2026-07-07. The JS code is the source of truth for legacy behavior; where prior drafts disagree with the code, the discrepancy is noted. The superseded drafts are no longer kept in this repository.
+Historical Node behavior, validated against `TrophyBot-Copy/`. For the Rust bot,
+see [current behavior](rust-parity-plan.md).
 
 ## Shared dispatcher behavior (applies to all commands below)
 
@@ -36,10 +37,6 @@ All slash commands run through `events/command.js`:
 
 **Edge cases, quirks and bugs:** none in the command itself.
 
-**Discrepancies with prior docs:** none material.
-
-**Rust target:** Keep as a static embed. Update links/credits as needed; consider pulling the version string from `Cargo.toml`.
-
 ## /forgetme
 
 **Purpose:** Owner-only, two-step deletion of all guild data and images, after which the bot leaves the guild.
@@ -70,12 +67,6 @@ All slash commands run through `events/command.js`:
 - **QUIRK:** `forgetme.js:2` imports `sleep` and never uses it; `buttons(disabled)` (`forgetme.js:36`) is only ever called with the default.
 - **QUIRK:** Data is not actually removed from the DB; the guild key remains with value `-1`.
 
-**Discrepancies with prior docs**
-- DISCORD_COMMANDS_DOCUMENTATION.md and CLAUDE.md describe "complete data deletion"; the real implementation writes a `-1` tombstone instead of deleting the key.
-- Neither doc mentions the missing cancel button, the dead `forgetmenope` handler, or that image deletion errors are silently swallowed.
-
-**Rust target:** Keep owner-only gate and explicit button confirmation, but add a real Cancel button and give non-owners an ephemeral rejection message. Perform a true delete: cascade-delete guild rows (guilds → trophies → user_trophies → settings → rewards → panels via FK CASCADE) inside a transaction, delete image files with logged errors (via `log`), then leave the guild. No tombstones. **Intentional delta** (rust-parity-plan.md §4.8): the confirmation buttons carry their issue timestamp in the custom ids and expire after 60 seconds — a stale press replaces the warning with an "expired" notice and removes the buttons (legacy buttons never expired); the window is stated in the warning embed. Button presses are acknowledged (deferred update) before the owner fetch and the purge transaction so the 3-second component deadline is never at risk.
-
 ## /help
 
 **Purpose:** Static usage guide embed.
@@ -91,11 +82,6 @@ All slash commands run through `events/command.js`:
 
 **Edge cases, quirks and bugs**
 - **QUIRK:** The help text is outdated — it instructs users to grant `manage trophies` / `manage users` via `/permissions (add|remove) <permission> <role>` (`help.js:16`), i.e. the **deprecated** custom permission system that `imsafeWarning` itself tells users to stop using.
-
-**Discrepancies with prior docs**
-- DISCORD_COMMANDS_DOCUMENTATION.md says it "Explains permission system"; it actually explains the deprecated one, contradicting the bot's own migration messaging.
-
-**Rust target:** Rewrite content around Discord-native permissions only (the custom permission system is not reimplemented). Consider generating the command list from the Poise framework registry instead of hardcoding.
 
 ## /imsafe
 
@@ -119,11 +105,6 @@ All slash commands run through `events/command.js`:
 - **QUIRK:** `getServer` creates new guilds with `imsafe: true` (`globals.js:437`), so the flag only ever blocks guilds whose data predates v1.4. The command is a legacy migration ratchet, not an ongoing safety feature.
 - **QUIRK:** One-way: no command can set the flag back to false.
 
-**Discrepancies with prior docs**
-- CLAUDE.md ("'imsafe' mode required for management commands") and DISCORD_COMMANDS_DOCUMENTATION.md omit that new guilds default to safe, and that the dev ID bypasses the check.
-
-**Rust target:** Do not reimplement the gate — the custom permission system is gone and Discord-native permissions are the only mechanism, so the flag becomes unnecessary. Keep the `is_safe` column only if needed during data migration for historical record; the `/imsafe` command is KEPT as a no-op confirmation reply ("already safe") for continuity, while the gate itself is retired (Discord native permissions only) — see rust-parity-plan.md §1.
-
 ## /invite
 
 **Purpose:** Shows the bot's OAuth2 invite link.
@@ -141,11 +122,6 @@ All slash commands run through `events/command.js`:
 - **BUG:** `ephemeral: true` on `editReply` (`invite.js:20`) has no effect because the dispatcher already deferred publicly (`events/command.js:14`). The reply is public.
 - **QUIRK:** Client ID and permission bits are hardcoded rather than derived from the running client.
 
-**Discrepancies with prior docs**
-- DISCORD_COMMANDS_DOCUMENTATION.md claims "Ephemeral: true"; the reply is actually public.
-
-**Rust target:** Build the URL from the running application ID; reply genuinely ephemerally (Poise lets each command control defer/ephemeral).
-
 ## /language (dead)
 
 **Purpose:** Former language selector. **Fully dead.**
@@ -154,10 +130,6 @@ All slash commands run through `events/command.js`:
 - The entire `module.exports` block is commented out (`commands/bot/language.js:5-43`); only the top `require`s execute (`language.js:1-3`). The module exports `{}`, and `fetchModules` skips modules without `data.name` (`globals.js:310`), so the command is never registered.
 
 **Data operations:** none (dead code).
-
-**Discrepancies with prior docs:** none — both docs correctly mark it dead.
-
-**Rust target:** Do not implement. The language/localization system is out of scope for the rewrite.
 
 ## /ping
 
@@ -176,11 +148,6 @@ All slash commands run through `events/command.js`:
 
 **Edge cases, quirks and bugs**
 - **QUIRK:** Because the reply was already created by the dispatcher's `deferReply`, `sent.createdTimestamp` is the timestamp of the **deferral message**, not of this edit — "Bot Latency" measures interaction-to-defer time, not a fresh round trip.
-
-**Discrepancies with prior docs**
-- DISCORD_COMMANDS_DOCUMENTATION.md describes latency as "response time - interaction time" without noting it is really the defer timestamp.
-
-**Rust target:** Report shard gateway latency (Serenity shard runner latency) and a measured round-trip (timestamp before/after an initial response edit). Keep the two-metric embed format.
 
 ## /stats
 
@@ -204,12 +171,6 @@ All slash commands run through `events/command.js`:
 - **QUIRK:** All three DB counters are lifetime-cumulative and known to be inflated relative to current live data (e.g. `data.trophies` counts trophies from guilds that later left/were forgotten; `data.commands.total` counts failed runs too). Treat them as vanity metrics, not as reconcilable totals.
 - **QUIRK:** "Commands" is the number of loaded command modules, not a stat from the DB.
 
-**Discrepancies with prior docs**
-- DISCORD_COMMANDS_DOCUMENTATION.md and CLAUDE.md state a working 10-second cooldown; it is never enforced.
-- Neither doc notes that the user count is cache-based or that the counters are cumulative/inflated.
-
-**Rust target:** Read counters from the `bot_stats` table; migrate legacy counters as-is but document them as historical/cumulative. Increment command counters only on successful execution (or track success/failure separately). Implement a real cooldown in the framework (Poise has built-in cooldown support). Compute server count from cache; consider dropping or clearly labeling the user count.
-
 ## /suggest
 
 **Purpose:** Static redirect to the support server (the old suggestion system was removed in 1.4).
@@ -224,11 +185,6 @@ All slash commands run through `events/command.js`:
 
 **Edge cases, quirks and bugs**
 - **BUG:** Declared cooldown is dead metadata (dispatcher never enforces it).
-
-**Discrepancies with prior docs**
-- DISCORD_COMMANDS_DOCUMENTATION.md claims a working 10-second cooldown.
-
-**Rust target:** Keep as a static redirect, or merge into `/support` — two static commands pointing at the same server is redundant.
 
 ## /support
 
@@ -245,8 +201,3 @@ All slash commands run through `events/command.js`:
 **Edge cases, quirks and bugs**
 - **BUG:** `ephemeral: true` on `editReply` (`support.js:25`) is ineffective after the public defer — the reply is public.
 - **QUIRK:** `if (!interaction) return;` (`support.js:22`) is dead code — `interaction` can never be falsy there.
-
-**Discrepancies with prior docs**
-- DISCORD_COMMANDS_DOCUMENTATION.md claims "Ephemeral: true"; the reply is actually public.
-
-**Rust target:** Keep static; make it genuinely ephemeral; drop the dead null check. Candidate for consolidation with `/suggest` and `/about`.

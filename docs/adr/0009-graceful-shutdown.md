@@ -4,7 +4,8 @@
 
 ## Context
 
-The bot runs under Docker (`docker stop` sends SIGTERM) and interactively (Ctrl+C sends SIGINT). Killing the process without closing shards leaves the bot appearing online until the gateway times out. Three sibling implementations were compared (this repo — none; serenity-bot — ctrl_c + `shard_manager.shutdown_all()`; agent-launcher — ctrl_c + timed child cleanup).
+The bot receives SIGTERM under a process supervisor and SIGINT when stopped
+interactively. It should close its shards before exiting.
 
 ## Decision
 
@@ -14,4 +15,4 @@ The bot runs under Docker (`docker stop` sends SIGTERM) and interactively (Ctrl+
 ## Consequences
 
 - Clean disconnect: Discord marks the bot offline immediately; in-flight events finish.
-- Any future background workers (panel updater, stats) should hook into the same shutdown path.
+- The panel and activity workers stop and are joined through the same shutdown path.

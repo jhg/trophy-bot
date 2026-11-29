@@ -1,6 +1,6 @@
 # Spec: Legacy data model (quick.db)
 
-Validated against the production dumps `bot_db.json` / `guilds_db.json` (2025-10-27 snapshot), the files on disk in `./images/`, and the Node.js source. Measurements re-verified by an independent data audit on 2026-07-08. This is the authoritative description of what the importer will receive.
+Validated against the production dumps `bot_db.json` / `guilds_db.json` (2025-10-27 snapshot), the files on disk in `./images/`, and the Node.js source. Measurements re-verified by an independent data audit on 2026-07-08. These counts describe that snapshot only; newer source data may differ.
 
 ## Storage layout
 

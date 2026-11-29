@@ -1,11 +1,7 @@
-# Trophy Management Commands — Validated Behavior Spec
+# Legacy Node trophy management
 
-This document describes the REAL behavior of the trophy lifecycle commands, validated
-directly against the JavaScript source code (discord.js v14 + quick.db 7.1.3) on 2026-07-07.
-The only source of truth is the code in `commands/manage/*.js`, `globals.js` and
-`events/command.js`. Prior AI-generated docs (DISCORD_COMMANDS_DOCUMENTATION.md,
-CLAUDE.md) contain errors; discrepancies are called out per command. The superseded
-documents mentioned in the discrepancy sections are no longer kept in this repository.
+Historical Node behavior, validated against `TrophyBot-Copy/`. For the Rust bot,
+see [current behavior](rust-parity-plan.md).
 
 ## Shared behavior (events/command.js, globals.js)
 
@@ -101,17 +97,6 @@ Discord default permission: Manage Guild (`"32"`, create.js:8). Legacy marker: `
 - QUIRK: global `data.trophies` counter uses explicit get-then-set rather than quick.db's `add` — a style inconsistency only: `add`/`subtract` are get-then-set internally as well, and in a single synchronous process neither pattern is more atomic than the other.
 - QUIRK: image extension comes from the filename, not content-type; no verification of downloaded bytes.
 
-### Discrepancies with prior docs
-
-- DISCORD_COMMANDS_DOCUMENTATION.md presents image validation as a precondition; in reality it runs **after** the DB write (the half-created-trophy bug is undocumented).
-- CLAUDE.md's trophy object shows dedication always as `{user, name}`; empty dedication is actually `{}`.
-- Neither doc mentions that `value` is a float-capable Number option, nor that duplicate names are allowed.
-
-### Rust target
-
-- Keep: field limits (32/128/64/32/300, ±999999) and dedication parsing as-is (mention/ID → user dedication, anything else → text dedication; there is no member prefix-search in the dedication flow to drop — that branch is dead here, see parseUser). Rust accepts PNG/JPEG/GIF plus WebP/AVIF using Discord's attachment content type and writes a fixed extension; Node's 1 MB limit and extension list above remain historical behavior. Rust allows up to 26,148,864 bytes (25 MiB minus 64 KiB for the bot's multipart upload and embed); both declared size and streamed downloaded bytes are checked.
-- Change: validate **everything (including image) before** any DB write, inside one transaction. Trophy PK is UUIDv7, never shown to users; **name becomes UNIQUE per guild** — reject duplicates at create (migration renames legacy dupes to `"name legacyId"`). Value becomes an integer column. Drop the 150 cap (or raise via config). Store new images under `IMAGES_DIR/<server_id>/<uuid>.<ext>` and save the relative path in the DB. Store dedication as nullable `dedication_user_id` + nullable `dedication_text`.
-
 ---
 
 ## /edit
@@ -156,16 +141,6 @@ Same text limits as create. Image: extension prefix ∈ {png,jpg,jpeg,gif}; the 
 - QUIRK: leftover `console.log(extension)` debug output (edit.js:157).
 - QUIRK: value and signed are silently immutable; there is no way to change a trophy's value after creation.
 
-### Discrepancies with prior docs
-
-- DISCORD_COMMANDS_DOCUMENTATION.md claims edit validation is "Same as /create command for all fields" — false: value can't be edited, the 1 MB image check is inoperative, and the extension check is `startsWith` on a query-string-polluted token.
-- Prior docs don't mention the image-stored-as-URL inconsistency nor the change-tracking dedication quirk.
-
-### Rust target
-
-- Keep: `"-"` sentinel to clear dedication (or replace with an explicit boolean option); change-diff in the success reply; name/emoji/desc/details limits.
-- Change: allow editing `value` (the omission looks accidental, decide product-side); enforce image size and type properly using attachment metadata; always store the **local filename** consistently; validate before writing; renaming must respect the per-guild unique name constraint. Trophy resolved by name (unique), not numeric ID.
-
 ---
 
 ## /delete
@@ -200,15 +175,6 @@ None beyond trophy existence.
 - QUIRK: no `doRewardRoles` after cleansing — users can keep reward roles their reduced score no longer justifies.
 - QUIRK: `cleanseTrophies` uses strict `===` matching; if legacy arrays contain numeric IDs while the resolver returns strings (or vice versa), occurrences are missed, orphaning trophy IDs in user arrays while `trophyValue` stays inflated.
 - QUIRK: `fs.unlink('./images/null')` when image is null (harmless, error swallowed).
-
-### Discrepancies with prior docs
-
-- DISCORD_COMMANDS_DOCUMENTATION.md/CLAUDE.md describe delete as clean; they omit that role rewards are not recomputed and the whole-users rewrite.
-
-### Rust target
-
-- Keep: cascade removal of awards, image file cleanup, global counter maintenance (or derive counts by query instead).
-- Change: single transaction — hard delete of the trophy row; `user_trophies` rows removed automatically via ON DELETE CASCADE (per ADR 0002 — no soft deletes); score needs no fixup because it is always `SUM(value)` via JOIN; recompute role rewards for affected users (or accept eventual recompute on next award). Add a confirmation button for destructive delete. Trophy identified by unique name.
 
 ---
 
@@ -255,17 +221,6 @@ Discord default permission: Manage Guild (award.js:8). Legacy marker `manage_use
 - QUIRK: dead `if (!interaction) return;` guards (award.js:30,41,51,79).
 - QUIRK: `awarded_by` is untracked — the legacy data has no record of who awarded.
 
-### Discrepancies with prior docs
-
-- DISCORD_COMMANDS_DOCUMENTATION.md: "Count must be between 1-50 (inclusive)" as a validation — actually sub-1 values are coerced, not rejected.
-- CLAUDE.md: "Check role rewards and assign if threshold reached" — in the running v14 code this silently does nothing (except in Administrator guilds, where it runs — see the shared doRewardRoles note).
-- Neither doc describes getTrophy's substring/lowest-ID matching, which materially affects which trophy gets awarded on ambiguous names.
-
-### Rust target
-
-- Keep: 1–50 count limit (decide: reject vs coerce — recommend reject with clear error), bulk award as N rows.
-- Change: insert N rows into `user_trophies` (one row per award, duplicates allowed) in a transaction, recording `awarded_by` and `created_at`; score is never stored — always `SUM(trophies.value)` via JOIN; recompute role rewards after commit (working implementation, correct Serenity permission checks); resolve trophy by unique name (autocomplete recommended); no NaN class of bugs possible with typed columns.
-
 ---
 
 ## /revoke
@@ -300,16 +255,6 @@ Same options as /award: `trophy` (String, required), `user` (User, required), `c
 - QUIRK: strict `===` in the occurrence filter — numeric-vs-string ID mismatches in legacy arrays make `amount` 0 (silent "removed all" no-op).
 - QUIRK: same unreachable `< 0` branch and "between 0 and 50" message as award.
 
-### Discrepancies with prior docs
-
-- DISCORD_COMMANDS_DOCUMENTATION.md claims "Handles partial revocation correctly" and lists "Cannot revoke more than user has" as a validation rule — both wrong: partial revocation removes the wrong elements (pop bug) and over-revoking is silently capped with an "all" success message, not rejected.
-- The docs do mention `pop()` but not that it ignores its argument — the central bug is undocumented.
-
-### Rust target
-
-- **FIX the pop bug**: delete exactly N `user_trophies` rows matching the requested trophy (e.g. `DELETE ... WHERE id IN (SELECT id FROM user_trophies WHERE guild_id=? AND user_id=? AND trophy_id=? ORDER BY created_at DESC LIMIT N)`), in a transaction.
-- Score self-heals since it is always computed by JOIN. Recompute role rewards after commit. Reply should state the real number removed; revoking when the user holds none should be an explicit informative message, not a fake success.
-
 ---
 
 ## /clear
@@ -340,14 +285,6 @@ None. Clearing a user with no data "succeeds".
 - BUG (inherited): reward roles are not actually stripped (doRewardRoles no-op).
 - QUIRK: wrong option description shown in the Discord UI.
 
-### Discrepancies with prior docs
-
-- DISCORD_COMMANDS_DOCUMENTATION.md: "doRewardRoles(): Update user's reward roles (likely remove all)" — in practice nothing happens (v14 bug).
-
-### Rust target
-
-- Change: `DELETE FROM user_trophies WHERE guild_id=? AND user_id=?` in a transaction (no user row needed — score is computed); recompute (remove) reward roles with the fixed implementation; consider a confirmation step and report how many awards were cleared. Fix the option description.
-
 ---
 
 ## /details
@@ -377,23 +314,3 @@ None beyond trophy existence.
 - QUIRK: "private" details are shown in a public, non-ephemeral message.
 - QUIRK: no imsafe gate (inconsistent with the rest of the management set; only Discord's default Manage Guild permission protects it).
 - QUIRK: hardcoded YouTube URL on the embed title (easter egg).
-
-### Discrepancies with prior docs
-
-- CLAUDE.md states "'imsafe' mode required for management commands" — /details is a management-permission command that bypasses the imsafe gate.
-- Prior docs list unused imports (`getSetting`, `getDedication` are imported at details.js:2 but never used) as functionality; they are dead code.
-
-### Rust target
-
-- Keep: manager-only visibility of the details field; the Trophy-ID footer becomes the trophy **name** (UUIDs are never user-facing).
-- Change: make the reply **ephemeral** so private details stay private; resolve by unique name with autocomplete; drop the easter-egg URL or keep deliberately.
-
----
-
-## Cross-cutting notes for the Rust rewrite
-
-- **Name resolution**: replicate getTrophy's user-facing ergonomics (case/punctuation-insensitive, substring) as *autocomplete* over the unique per-guild name, but command execution should resolve an exact (case-insensitive) unique name — no silent lowest-ID tiebreaks, no empty-string match-all, no ID/path-injection branch (UUIDv7 PKs are internal only).
-- **Score**: always `SUM(trophies.value)` via JOIN over `user_trophies`; never store it. This retires the entire class of trophyValue-desync bugs (revoke pop bug, path-traversal orphan array entries, cleanse mismatches).
-- **Role rewards**: reimplement correctly (the Node version is dead code under v14) and recompute after award/revoke/clear inside/after the transaction.
-- **Awards**: one row per award with `awarded_by` and timestamps; migrated legacy awards get synthetic timestamps and `awarded_by` NULL.
-- **Images**: store new files under `IMAGES_DIR/<server_id>/<uuid>.<ext>` and keep the relative path in the DB; fix edit to store paths consistently and enforce size/type from attachment metadata before download.

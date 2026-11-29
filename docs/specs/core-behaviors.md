@@ -1,12 +1,8 @@
-# Trophy Bot — Core & Event System: Validated Behavior Spec
+# Legacy Node core behavior
 
-Source of truth: the JavaScript code at `globals.js`, `index.js` and `events/*.js`
-(discord.js 14.21.0 as resolved by package-lock.json — what `npm ci` deploys; package.json
-declares `^14.6.0` — quick.db 7.1.3), read completely and validated on 2026-07-07.
-The prior markdown docs (CLAUDE.md, DISCORD_COMMANDS_DOCUMENTATION.md,
-COMMANDS_AND_FUNCTIONALITY.md) were AI-generated and contain errors; where they
-disagree with the code, this document wins. The legacy source is available in `TrophyBot-Copy/`.
-The superseded documents mentioned in discrepancy sections are no longer kept in this repository.
+Historical Node behavior, validated against `TrophyBot-Copy/`. This file records
+legacy implementation details and defects; see [Rust behavior](rust-parity-plan.md)
+for the current bot.
 
 ## Client & startup
 
@@ -447,71 +443,3 @@ Deletes each trophy's image file from `./images/`, sets `data.${guild.id} = -1`
 20. **QUIRK — guildDelete does nothing** (log only); guild data is only removed via
     `/forgetme`. `guildCreate` full-fetches members and contains a hardcoded, already-fired
     75-server milestone ping.
-
-## Discrepancies with prior docs
-
-- Docs claim 10 s cooldowns on `/stats` and `/suggest` are enforced — they are declared
-  but never enforced.
-- CLAUDE.md claims "Button Interactions: For paginated embeds" — no pagination buttons
-  exist; `button.js` handles only the forgetme confirmation.
-- CLAUDE.md says `isDev` checks "hardcoded user IDs" (plural) — there is exactly one:
-  `353998390734094346`.
-- CLAUDE.md's `parseUser(client, input, fallback, guild, fetchFromDiscord)` — the 5th
-  parameter is actually `member` (return GuildMember vs User), and lookup is
-  snowflake-fetch or guild username search, not "mentions/IDs/names" generically.
-- CLAUDE.md claims `fixShit` performs "database initialization and migration" — it is a
-  no-op; init lives in ready.js.
-- CLAUDE.md claims `AttemptToFetchUsers` "update[s] user count statistics" — it only
-  refreshes member caches (daily); the only stat written is `lastDay`.
-- Docs claim "Bot developers bypass all restrictions" — the dev bypass only skips the
-  imsafe gate; Discord-side permission checks still apply.
-- Docs claim `GuildCreate/Delete: Track bot joins/leaves` — nothing is tracked; leave is
-  a console.log, join is a member fetch plus a dead milestone easter egg.
-- Docs claim "User Updates: For role reward automation" — `user.js` only assigns a
-  welcome role in the support server; role rewards are (nominally) applied inline by
-  award/revoke/clear via `doRewardRoles`.
-- No doc mentions that `getTrophy` name resolution is a normalized **substring** match
-  with lowest-ID-wins, nor the empty-normalization wildcard behavior.
-- No doc mentions that role rewards are entirely broken under the current discord.js v14
-  dependency, that `getServer` seeds `imsafe: true`, or that public deferral defeats
-  ephemeral replies.
-- Settings defaults in DISCORD_COMMANDS_DOCUMENTATION.md **match the code** (2/1/1/0/0) —
-  confirmed correct.
-
-## Rust target notes
-
-- **Error containment**: every event/dispatch path must be wrapped in a top-level catch —
-  the JS bot binds handlers bare and crashes on any stray rejection (Bug #1's
-  crash-surface note). Already reflected in rust-parity-plan.md §2.
-- **Poise replaces**: `fetchModules` + REST registration (framework command registration),
-  the dispatch/permission flow (`default_member_permissions`, `guild_only`), cooldowns
-  (declare 10 s on stats/suggest and make them real), and error hooks (`on_error` →
-  reproduce the error-channel log + user-facing embed).
-- **Do not port**: custom permission system, imsafe gate + `imsafeWarning` (all guilds are
-  effectively safe; `/imsafe` can become a friendly no-op or be dropped), language system,
-  `fixShit`, `restapi` fields, `isBanned`, milestone easter egg, `suggestionChannel`.
-- **getTrophy**: the target design uses per-guild unique names + autocomplete. Decide
-  deliberately whether to keep substring matching inside autocomplete (good UX) while
-  resolving the final value exactly; do NOT reproduce the empty-string wildcard or the
-  numeric-ID shadowing (UUIDv7 IDs are internal only).
-- **doRewardRoles**: reimplement from the *intended* algorithm above (fixed): check
-  `ManageRoles`, skip roles at/above the bot's top role instead of failing the whole call,
-  honor `stack_roles`, and remove-all when below every tier. Since scores are computed on
-  the fly in Rust, call it after any award/revoke/clear inside the same flow.
-- **Scores**: computing on the fly removes bug class #15 permanently; the panel/leaderboard
-  0-score exclusion should become an explicit `HAVING score != 0` decision (document it).
-- **Panels**: keep the 60 s refresh but delete/disable the panel record after N
-  consecutive fetch failures (fixes quirk #16); handle quit users without throwing
-  (fixes bug #4).
-- **Member caching**: replace `AttemptToFetchUsers`/`attemptFetchIfCacheCleared` heuristics
-  with targeted member fetches (Serenity chunking or per-page `members.fetch`) — do not
-  port the daily full-fleet fetch.
-- **Activity rotation**: retain the quiet profile activity and its eight themes,
-  including the `/invite` promotion. Use the corrected live Rust statistics for
-  counts, one periodic task, and graceful shutdown; do not copy the
-  unawaited task, stale quick.db counters, or the invalid initial call.
-- **Ephemeral**: with Poise, defer per-command (`ephemeral` where intended) instead of a
-  blanket public defer.
-- Preserve exact user-visible strings where continuity matters: colors, medal/row format
-  (`{medal} **{i}.-** {user} ➤ **{value}** :medal:`), "Total server score", error embed
-  wording, support/invite links, activity rotation texts.
