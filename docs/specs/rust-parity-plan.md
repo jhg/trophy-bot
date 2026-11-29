@@ -132,8 +132,9 @@ Users may notice these; everything else must feel identical.
 - **Profile activity**: on gateway ready, show a startup activity, wait 10 s,
   then rotate every 60 s among the eight legacy themes: awards, trophies,
   successful command runs, servers, users, uptime, `/invite`, and the champion
-  slogan. Use `Watching`; localize the text through the i18n catalog. Use live
-  trophy/award counts, the existing command-run total, and clearly defined
+  slogan. Use `Watching`; keep the global English activity texts together in
+  `src/bot/profile_activity.rs`. Use live trophy/award counts, the existing
+  command-run total, and clearly defined
   cache counts; do not present the imported `trophiesAwarded`/`rootTrophies`
   historical counters as current totals. Log failures from fallible reads,
   continue the loop, and stop and join the task during graceful shutdown.

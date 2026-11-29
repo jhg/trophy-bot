@@ -62,7 +62,7 @@ impl Bot {
 
         let client = serenity::Client::builder(&args.token, serenity::all::GatewayIntents::GUILDS)
             .activity(serenity::all::ActivityData::watching(
-                i18n::t(&i18n::resolve(None), "activity-startup"),
+                profile_activity::STARTUP_ACTIVITY,
             ))
             .application_id(id)
             .framework(Self::framework(test_guild_id, db.clone(), panel_signal, activity_ready))
