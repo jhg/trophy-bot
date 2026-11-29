@@ -370,10 +370,9 @@ async fn shutdown_signal() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::test_support::fresh_db;
     use crate::entities::bot_stats;
-    use crate::migrations::Migrator;
     use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter};
-    use sea_orm_migration::MigratorTrait;
 
     // -- handle_framework_error i18n catalog coverage ------------------------
 
@@ -426,16 +425,6 @@ mod tests {
     }
 
     // -- success-only run counters (post_command hook) -----------------------
-
-    async fn fresh_db() -> DatabaseConnection {
-        // Single connection: each pooled connection to `sqlite::memory:`
-        // would otherwise get its own private database.
-        let mut options = ConnectOptions::new("sqlite::memory:");
-        options.max_connections(1).sqlx_logging(false);
-        let db = Database::connect(options).await.expect("connect to in-memory sqlite");
-        Migrator::fresh(&db).await.expect("apply migrations");
-        db
-    }
 
     async fn counter(db: &DatabaseConnection, name: &str) -> Option<i64> {
         bot_stats::Entity::find()

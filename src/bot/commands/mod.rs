@@ -1,4 +1,4 @@
-//! One file per slash command (implementation-plan C0). `all()` is the single
+//! One file per slash command. `all()` is the single
 //! registration point consumed by the framework in `src/bot/mod.rs`.
 //!
 //! All commands are implemented; each file carries the poise handler

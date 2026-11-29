@@ -880,13 +880,12 @@ mod tests {
         bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies,
         user_trophies,
     };
+    use crate::domain::test_support::fresh_db;
     use crate::legacy::{LegacyBot, LegacyData};
-    use crate::migrations::Migrator;
     use sea_orm::{
-        ActiveModelTrait, ColumnTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait,
-        NotSet, PaginatorTrait, QueryFilter, Set,
+        ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, NotSet, PaginatorTrait,
+        QueryFilter, Set,
     };
-    use sea_orm_migration::MigratorTrait;
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -934,18 +933,6 @@ mod tests {
       "200": -1,
       "999": "broken"
     }"#;
-
-    async fn fresh_db() -> DatabaseConnection {
-        // Single connection: each pooled connection to `sqlite::memory:` would
-        // otherwise get its own private database.
-        let mut options = ConnectOptions::new("sqlite::memory:");
-        options.max_connections(1).sqlx_logging(false);
-        let db = Database::connect(options)
-            .await
-            .expect("connect to in-memory sqlite");
-        Migrator::fresh(&db).await.expect("apply migrations");
-        db
-    }
 
     fn legacy_from_json(guilds_json: &str) -> LegacyData {
         LegacyData {
