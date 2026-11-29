@@ -165,3 +165,6 @@ rdb.sqlite*
 .DS_Store
 logs/
 data/
+
+# To avoid forks to commit data
+*.sqlite
