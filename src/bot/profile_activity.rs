@@ -79,7 +79,7 @@ pub async fn run(
                 let Some(ctx) = contexts.first() else { continue; };
                 match stats::load_snapshot(&db).await {
                     Ok(snapshot) => {
-                        current = render(next_theme, &ActivityData {
+                        current = THEMES[next_theme](&ActivityData {
                             awards: snapshot.awards,
                             trophies: snapshot.trophies,
                             command_runs: snapshot.command_runs,
@@ -100,10 +100,6 @@ pub async fn run(
     log::info!("Profile activity stopped");
 }
 
-fn render(theme: usize, data: &ActivityData) -> String {
-    THEMES[theme % THEMES.len()](data)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,7 +115,7 @@ mod tests {
             users: 8,
             uptime: Duration::from_secs(65),
         };
-        let texts: Vec<_> = (0..THEMES.len()).map(|theme| render(theme, &data)).collect();
+        let texts: Vec<_> = THEMES.iter().map(|theme| theme(&data)).collect();
         assert!(texts[0].contains("34"));
         assert!(texts[1].contains("12"));
         assert!(texts[2].contains("56"));
@@ -127,7 +123,6 @@ mod tests {
         assert!(texts[4].contains("8"));
         assert!(texts[5].contains('1') && texts[5].contains('m'));
         assert!(texts.iter().any(|text| text.contains("/invite")));
-        assert_eq!(render(THEMES.len(), &data), texts[0]);
     }
 
     #[tokio::test]

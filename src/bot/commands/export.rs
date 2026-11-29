@@ -36,7 +36,7 @@ pub async fn export(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
 
     let export = build_export(db, guild_id, chrono::Utc::now().naive_utc()).await?;
-    let bytes = to_json_bytes(&export)?;
+    let bytes = serde_json::to_vec_pretty(&export)?;
 
     let embed = serenity::CreateEmbed::new()
         .title(i18n::t(&locale, "export-title"))
@@ -50,7 +50,7 @@ pub async fn export(ctx: Context<'_>) -> Result<(), Error> {
             ],
         ))
         .colour(util::COLOR_MAIN);
-    let attachment = serenity::CreateAttachment::bytes(bytes, export_filename(guild_id));
+    let attachment = serenity::CreateAttachment::bytes(bytes, format!("export-{guild_id}.json"));
     ctx.send(
         poise::CreateReply::default()
             .embed(embed)
@@ -224,16 +224,6 @@ pub async fn build_export(
     })
 }
 
-/// Pretty-printed JSON bytes, built entirely in memory (no temp files).
-pub fn to_json_bytes(export: &GuildExport) -> serde_json::Result<Vec<u8>> {
-    serde_json::to_vec_pretty(export)
-}
-
-/// Attachment filename — same shape as the legacy `export-${guild}.json`.
-pub fn export_filename(guild_id: i64) -> String {
-    format!("export-{guild_id}.json")
-}
-
 #[cfg(test)]
 mod tests {
     use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
@@ -304,11 +294,6 @@ mod tests {
     }
 
     // ---- pure helpers -----------------------------------------------------
-
-    #[test]
-    fn filename_matches_legacy_shape() {
-        assert_eq!(export_filename(42), "export-42.json");
-    }
 
     #[test]
     fn catalog_keys_exist() {
@@ -479,7 +464,7 @@ mod tests {
         let export = build_export(&db, 9_007_199_254_740_993, ts(1_700_000_000))
             .await
             .expect("build export");
-        let bytes = to_json_bytes(&export).expect("serialize");
+        let bytes = serde_json::to_vec_pretty(&export).expect("serialize");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("valid JSON");
 
         assert_eq!(value["format"], EXPORT_FORMAT);
