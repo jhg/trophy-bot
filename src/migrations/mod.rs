@@ -1,4 +1,5 @@
 use crate::cli::Cli;
+use anyhow::Context as _;
 use clap::Subcommand;
 use sea_orm::{ConnectOptions, Database};
 use sea_orm_migration::prelude::*;
@@ -17,17 +18,11 @@ impl MigratorTrait for Migrator {
 pub async fn cli(cli: Cli) -> anyhow::Result<()> {
     let url = cli.database_url;
 
-    // Migration progress logs at info level; without this a plain
-    // `trophy-bot status` would print nothing (cli sets Warn when not in debug).
-    if !cli.debug {
-        log::set_max_level(log::LevelFilter::Info);
-    }
-
     let connect_options = ConnectOptions::new(url).sqlx_logging(cli.debug).to_owned();
 
     let db = Database::connect(connect_options)
         .await
-        .expect("Fail to acquire database connection");
+        .context("connect database")?;
 
     if let Some(MigrateSubcommands::Import {
         legacy_db,

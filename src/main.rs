@@ -14,7 +14,17 @@ use bot::Bot;
 use anyhow::Result;
 
 #[tokio::main(flavor = "multi_thread")]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            log::error!("{error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
     let args = Cli::parse();
 
     log::debug!("DB URL: {}", redacted_db_url(&args.database_url));
