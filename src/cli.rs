@@ -95,7 +95,7 @@ impl Cli {
         if args.debug {
             log::debug!("Options for bot ID {} parsed", args.bot_id);
         } else {
-            log::set_max_level(log::LevelFilter::Info);
+            log::set_max_level(log::LevelFilter::Warn);
         }
 
         args
