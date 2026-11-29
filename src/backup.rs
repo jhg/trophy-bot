@@ -398,9 +398,8 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
     let mut panel_guilds = BTreeSet::new();
     let mut stat_ids = BTreeSet::new();
     let mut stat_names = BTreeSet::new();
-    let mut position = 0;
     let mut next_table = 0;
-    for entry in archive.entries()? {
+    for (position, entry) in archive.entries()?.enumerate() {
         let mut entry = entry?;
         ensure!(
             entry.header().entry_type().is_file(),
@@ -555,7 +554,6 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                 bail!("unexpected archive entry: {path}");
             }
         }
-        position += 1;
     }
     let manifest = manifest.context("empty backup")?;
     ensure!(
@@ -736,10 +734,8 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
     }
     // The currently supported backup has the same schema as the current binary.
     // Future versions will select a migration prefix here using schema_version.
-    if images_dir.exists() {
-        if opts.replace {
-            fs::remove_dir_all(images_dir)?;
-        }
+    if images_dir.exists() && opts.replace {
+        fs::remove_dir_all(images_dir)?;
     }
     fs::create_dir_all(images_dir)?;
 
