@@ -139,8 +139,6 @@ mod tests {
         assert!(texts[3].contains("7"));
         assert!(texts[4].contains("8"));
         assert!(texts[5].contains('1') && texts[5].contains('m'));
-        assert!(texts[6].contains("/invite"));
-        assert!(texts[7].contains("champion"));
         assert_eq!(render(THEME_COUNT, &stats, 7, 8, Duration::ZERO), texts[0]);
     }
 

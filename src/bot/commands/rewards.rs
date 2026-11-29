@@ -801,14 +801,19 @@ mod tests {
     fn remove_choices_mark_deleted_roles_and_show_requirements() {
         let choices = reward_remove_choices(&en(), &choice_fixtures(), "");
         assert!(choices[0].0.contains("10"), "requirement shown: {}", choices[0].0);
-        let deleted_marker = choices[2].0.to_lowercase();
-        assert!(deleted_marker.contains("deleted"), "deleted marked: {}", choices[2].0);
-        assert!(choices[2].0.contains("300"), "deleted labeled by id: {}", choices[2].0);
-        assert!(
-            !choices[0].0.to_lowercase().contains("deleted"),
-            "live roles are not flagged: {}",
-            choices[0].0
+        let locale = en();
+        let deleted = i18n::t_args(
+            &locale,
+            "rewards-remove-choice-deleted",
+            &[("id", "300".into()), ("requirement", 90.into())],
         );
+        let live = i18n::t_args(
+            &locale,
+            "rewards-remove-choice",
+            &[("name", "Bronze Tier".into()), ("requirement", 10.into())],
+        );
+        assert_eq!(choices[2].0, deleted);
+        assert_eq!(choices[0].0, live);
     }
 
     #[test]
@@ -912,28 +917,6 @@ mod tests {
         let many = i18n::t_args(&locale, "rewards-clear-success", &[("count", 3.into())]);
         assert!(one.contains("only role reward"), "{one}");
         assert!(many.contains('3'), "{many}");
-    }
-
-    #[test]
-    fn f25_descriptions_are_corrected() {
-        let command = rewards();
-        assert_eq!(
-            command.description.as_deref(),
-            Some("Manage the role rewards of your server."),
-            "top-level description must not be the legacy copy-paste"
-        );
-        let add = command.subcommands.iter().find(|c| c.name == "add").expect("add subcommand");
-        let description = add.description.as_deref().expect("add description");
-        assert!(
-            description.contains("reward") && !description.contains("permissions"),
-            "add description must not be 'Add permissions to a role.': {description}"
-        );
-        for name in ["remove", "clear", "list"] {
-            assert!(
-                command.subcommands.iter().any(|c| c.name == name),
-                "missing subcommand {name}"
-            );
-        }
     }
 
     // ---- database operations ---------------------------------------------

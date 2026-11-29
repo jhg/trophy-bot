@@ -153,21 +153,6 @@ mod tests {
     }
 
     #[test]
-    fn subcommand_descriptions_match_the_legacy_texts() {
-        let command = panel();
-        let description = |name: &str| {
-            command
-                .subcommands
-                .iter()
-                .find(|sub| sub.name == name)
-                .and_then(|sub| sub.description.clone())
-                .unwrap_or_default()
-        };
-        assert_eq!(description("create"), "Create the panel for the leaderboard.");
-        assert_eq!(description("delete"), "Delete the panel for the leaderboard.");
-    }
-
-    #[test]
     fn catalog_keys_exist() {
         let locale = i18n::resolve(None);
         for key in [

@@ -208,7 +208,7 @@ mod tests {
         assert!(buttons.is_empty());
         assert_eq!(
             serde_json::to_value(removed).unwrap()["title"],
-            "Trophy removed"
+            i18n::t(&locale, "holders-gone-title")
         );
 
         trophies::ActiveModel {
@@ -234,7 +234,7 @@ mod tests {
             serde_json::to_value(empty).unwrap()["description"]
                 .as_str()
                 .unwrap()
-                .contains("Nobody has this trophy yet.")
+                .contains(&i18n::t(&locale, "holders-empty"))
         );
     }
 }
