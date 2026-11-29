@@ -34,6 +34,7 @@ const THEMES: &[fn(&ActivityData) -> String] = &[
     },
     |_| "Invite me with '/invite'".to_owned(),
     |_| "We are the champion".to_owned(),
+    |_| "free trophies, thanks to lenorix.com".to_owned(),
 ];
 
 /// Runs once for the process. Each shard's Ready context is retained so the
