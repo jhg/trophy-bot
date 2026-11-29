@@ -99,7 +99,7 @@ welcome role belongs to that server's administration, outside bot parity.
 | F29 | Panel refresh only via loop: 60s + 1s/guild ≈ 42 min full cycle at production scale | Event-driven update (debounced) on award/revoke/clear in that guild, plus a low-frequency reconciliation sweep |
 | F30 | Second `/panel create` orphans the previous message; delete leaves the message | On create: delete the old panel message first; on delete: delete the Discord message too (best effort, logged) |
 | F31 | Failed panel render leaves a "Creating panel..." stub recorded | Transactional: DB record only after successful send |
-| F32 | Stale panels (deleted channel/message) never cleaned | Reconciliation sweep removes records pointing at dead targets |
+| F32 | Stale panels (deleted channel/message) never cleaned | Reconciliation sweep removes a panel only when Discord confirms its channel is accessible and its message is absent; uncertain or inaccessible targets stay recorded for retry |
 | F33 | `/forgetme` tombstone `-1` instead of deletion; unlink errors swallowed | True cascade delete of all guild rows + image files; each failure logged; then leave guild |
 | F34 | `/stats` reports inflated cumulative counters and cache-size "users" | Live counts computed from the DB (guilds, trophies, awards) + accurate process stats |
 | F35 | `/ping` measures interaction→defer time | Real gateway ping + measured round trip |

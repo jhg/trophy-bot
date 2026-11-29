@@ -90,7 +90,7 @@ Source of truth for legacy behavior: `commands/manage/export.js`, `panel.js`, `p
 - CLAUDE.md: "Updates automatically when scores change" — FALSE; updates only via the background loop.
 - CLAUDE.md: "Only one panel per server allowed" — not validated/enforced, only overwritten.
 
-**Rust target:** Keep one panel per guild via the `leaderboard_panels` table (unique guild_id). On create: delete/replace the old panel message; on delete: attempt to delete the message. Update panels on score change (award/revoke/clear) plus a periodic reconciliation task. Compute the leaderboard on the fly with a SQL aggregate (scores are always computed, never stored).
+**Rust target:** Keep one panel per guild via the `leaderboard_panels` table (unique guild_id). On create: delete/replace the old panel message; on delete: attempt to delete the message. Update panels on score change (award/revoke/clear) plus a periodic reconciliation task. The updater removes a stale record only when the channel is accessible and Discord confirms the message is absent; otherwise it retains the record for retry. Compute the leaderboard on the fly with a SQL aggregate (scores are always computed, never stored).
 
 ---
 
