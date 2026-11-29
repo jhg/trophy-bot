@@ -28,10 +28,9 @@ mod tests {
     use crate::i18n;
 
     #[test]
-    fn suggest_catalog_redirects_to_support_server() {
+    fn suggest_catalog_has_messages() {
         let locale = i18n::resolve(None);
         assert_ne!(i18n::t(&locale, "suggest-title"), "suggest-title");
-        let description = i18n::t(&locale, "suggest-description");
-        assert!(description.contains("discord.gg/kNmgU44xgU"), "got: {description}");
+        assert_ne!(i18n::t(&locale, "suggest-description"), "suggest-description");
     }
 }

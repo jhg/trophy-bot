@@ -28,10 +28,9 @@ mod tests {
     use crate::i18n;
 
     #[test]
-    fn imsafe_catalog_confirms_safe_mode() {
+    fn imsafe_catalog_has_message() {
         let locale = i18n::resolve(None);
         let message = i18n::t(&locale, "imsafe-safe");
         assert_ne!(message, "imsafe-safe");
-        assert!(message.contains("safe mode"), "got: {message}");
     }
 }

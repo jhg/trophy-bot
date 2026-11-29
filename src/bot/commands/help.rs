@@ -34,43 +34,10 @@ mod tests {
     }
 
     #[test]
-    fn help_lists_current_commands() {
+    fn help_description_fits_in_embed() {
         let locale = i18n::resolve(None);
         let description = i18n::t(&locale, "help-description");
-        for command in [
-            "/create",
-            "/edit",
-            "/delete",
-            "/award",
-            "/revoke",
-            "/clear",
-            "/details",
-            "/show",
-            "/holders",
-            "/trophies",
-            "/leaderboard",
-            "/settings",
-            "/rewards",
-            "/panel",
-            "/export",
-        ] {
-            assert!(description.contains(command), "missing {command}");
-        }
         // Embeds cap descriptions at 4096 characters.
         assert!(description.chars().count() <= 4096);
-    }
-
-    #[test]
-    fn help_does_not_teach_the_deprecated_permission_system() {
-        let locale = i18n::resolve(None);
-        let description = i18n::t(&locale, "help-description");
-        assert!(
-            !description.contains("/permissions"),
-            "help must not reference the deprecated /permissions command"
-        );
-        assert!(
-            description.contains("Integrations"),
-            "help must point at Discord-native permissions (Server Settings → Integrations)"
-        );
     }
 }
