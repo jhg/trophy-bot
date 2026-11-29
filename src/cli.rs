@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 fn id_alias(id: &str) -> String {
     static HASHER: OnceLock<RandomState> = OnceLock::new();
     let hash = HASHER.get_or_init(RandomState::new).hash_one(id);
-    format!("[id:{hash:016x}]")
+    format!("[id:{:010x}]", hash & 0x00ff_ffff_ffff)
 }
 
 /// Discord snowflakes are long decimal numbers. Replace them after formatting
