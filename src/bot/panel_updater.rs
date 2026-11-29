@@ -427,7 +427,7 @@ pub(crate) async fn refresh_panel(
         .edit_message(
             cache_http,
             serenity::MessageId::new(message),
-            serenity::EditMessage::new().content("").embed(embed),
+            serenity::EditMessage::new().content("\u{200b}").embed(embed),
         )
         .await;
 
