@@ -11,4 +11,4 @@ about-description =
     • **Support the project:** [Ko-fi](https://ko-fi.com/antikore)
     • **Need help?** [Support server](https://discord.gg/kNmgU44xgU)
 
-    Created with ❤️ by @Antikore#9357 and currently development by @jesushdezhere
+    Created with ❤️ by @Antikore#9357 and currently developed by @jesushdezhere
