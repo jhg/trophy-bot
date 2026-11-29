@@ -53,7 +53,7 @@ welcome role belongs to that server's administration, outside bot parity.
 |---|---|---|
 | F1 | `/revoke` removes the LAST award regardless of trophy (`pop(id)`), desyncing array vs score | Delete N `user_trophies` rows of the REQUESTED trophy (most recent first); score is computed so it can never desync |
 | F2 | `/revoke` reports "removed all" even when the user had 0 copies | Correct feedback: revoked count, or explicit "user does not have this trophy" |
-| F3 | `/create` persists the trophy BEFORE validating the image → half-created trophies, consumed IDs | Validate everything first (name, limits, image content-type and ≤1MB), download the image, then insert in a single transaction |
+| F3 | `/create` persists the trophy BEFORE validating the image → half-created trophies, consumed IDs | Validate everything first (name, limits, image content-type and ≤26,148,864 bytes), download the image, then insert in a single transaction |
 | F4 | `/create` accepts float values | Integer option, range −999,999..999,999 enforced by Discord + server-side |
 | F5 | `/create` allows duplicate names | Uniqueness check (normalized, ADR 0005) with a clear error |
 | F6 | `/edit` stores the expiring Discord CDN URL instead of the file; 1MB check dead | Same image pipeline as `/create`: download, validate, store filename |
@@ -119,6 +119,7 @@ Users may notice these; everything else must feel identical.
 9. **`/delete` asks for confirmation** — legacy /delete hard-deleted the trophy (and, via cascade semantics, every award of it) on a single un-confirmed command. The Rust flow first shows a warning embed stating how many awards the deletion will remove, with Confirm/Cancel buttons that only the invoker can press; the deletion (plus image cleanup and reward recompute) runs on confirm from `src/bot/buttons.rs`. Like the /forgetme buttons, the pair is stateless and expires 60 seconds after issuance (`src/bot/buttons.rs::CONFIRM_TIMEOUT_SECS`), announced in the warning itself. This implements the spec's Rust target (commands-trophy-management.md §/delete, "Add a confirmation button for destructive delete").
 10. **`/rewards remove` takes a string option with autocomplete instead of the legacy `Role` option** — required by F24: Discord's native role picker cannot select roles that no longer exist, so rewards pointing at deleted roles would be stuck forever. The option offers autocomplete over the configured rewards (label = live role name, or the id marked deleted; sent value = the stored role id) and also accepts a pasted role mention or raw id. Same validation and hierarchy checks as before.
 11. **Profile activity cycles through the eight legacy themes in a fixed order** instead of choosing randomly. Every theme, including `/invite`, appears regularly; the visible text and 10 s/60 s cadence remain (ADR 0011).
+12. **Trophy images can exceed the legacy 1 MB limit**: Rust accepts up to 26,148,864 bytes (25 MiB minus 64 KiB for the bot's multipart upload). Nitro's 1 GB user upload allowance does not apply to the bot's message API limit.
 
 ## 5. Scalability & maintainability requirements
 

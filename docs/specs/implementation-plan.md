@@ -31,7 +31,7 @@ Each item lists the F-fixes it must implement (rust-parity-plan.md) and its veri
 | # | Command | Work & fixes | Depends on |
 |---|---|---|---|
 | C0 | `/ping`, `/about` | Bootstrap the real command pattern: poise registration, i18n, wrapped errors, ephemeral. `/ping` measures real gateway ping + round trip (F35) | Phase 1 |
-| C1 | `/create` | Validate-then-persist (F3), integer value (F4), name-uniqueness with normalized check (F5), image pipeline: download+validate type/1MB, store filename | shared layer |
+| C1 | `/create` | Validate-then-persist (F3), integer value (F4), name-uniqueness with normalized check (F5), image pipeline: download+validate type/26,148,864 bytes, store filename | shared layer |
 | C2 | `/show` | Trophy **autocomplete + resolver** shared infra (F12) born here; image local/URL/default with graceful fallback (F17); dedication display incl. fixed mode 1 (F36) | C1 |
 | C3 | `/award` | Count 1-50 strictly (F8), `awarded_by` recorded (F9), score via SUM, reward engine invoked (awaited) | C2 resolver, reward engine |
 | C4 | `/trophies user`, `/trophies guild` | Aggregation ×N, orphans impossible (F20), fallback names (F18), manager exemption implemented as intended (F19) | score/leaderboard queries |

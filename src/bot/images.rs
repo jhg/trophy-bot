@@ -43,11 +43,12 @@ pub fn is_safe_relative_name(name: &str) -> bool {
     }
 }
 
-/// Legacy limit: 1,000,000 bytes (decimal megabyte), kept for parity.
-pub const MAX_IMAGE_BYTES: u32 = 1_000_000;
+/// Discord's 25 MiB message request limit, minus room for multipart metadata
+/// and the embed when the bot re-uploads the image in `/show`.
+pub const MAX_IMAGE_BYTES: u32 = 25 * 1024 * 1024 - 64 * 1024;
 
 /// HTTP timeout for a single attachment download.
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Why an attachment was rejected before download. The caller maps each
 /// variant to its own localized error message.
@@ -104,27 +105,27 @@ pub async fn download(url: &str, filename: &str) -> anyhow::Result<Vec<u8>> {
         .timeout(DOWNLOAD_TIMEOUT)
         .build()
         .context("build HTTP client")?;
-    let bytes = client
+    let mut response = client
         .get(url)
         .send()
         .await
         .context("request attachment")?
         .error_for_status()
-        .context("attachment response status")?
-        .bytes()
-        .await
-        .context("read attachment body")?;
-    anyhow::ensure!(
-        bytes.len() as u64 <= u64::from(MAX_IMAGE_BYTES),
-        "downloaded image is {} bytes, over the {} byte limit",
-        bytes.len(),
-        MAX_IMAGE_BYTES
-    );
+        .context("attachment response status")?;
+    if let Some(size) = response.content_length() {
+        anyhow::ensure!(size <= u64::from(MAX_IMAGE_BYTES), "attachment exceeds image size limit");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.context("read attachment body")? {
+        anyhow::ensure!(
+            chunk.len() <= MAX_IMAGE_BYTES as usize - bytes.len(),
+            "downloaded image exceeds {} byte limit",
+            MAX_IMAGE_BYTES
+        );
+        bytes.extend_from_slice(&chunk);
+    }
 
-    // Async fs (not std::fs): this runs on the tokio runtime inside the
-    // /create and /edit interaction handlers, and a blocking write of up to
-    // 1 MB would stall a worker thread (same rationale as tokio::fs::read
-    // in /show's plan_image).
+    // Async I/O keeps large images from blocking a Tokio worker thread.
     anyhow::ensure!(is_safe_relative_name(filename), "unsafe image filename");
     let path = root().join(filename);
     tokio::fs::create_dir_all(path.parent().context("image has no parent")?)
@@ -133,7 +134,7 @@ pub async fn download(url: &str, filename: &str) -> anyhow::Result<Vec<u8>> {
     tokio::fs::write(&path, &bytes)
         .await
         .with_context(|| format!("write {}", path.display()))?;
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 /// Best-effort removal of a stored image (rollback path when the DB insert

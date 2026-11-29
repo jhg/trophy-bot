@@ -109,7 +109,7 @@ Discord default permission: Manage Guild (`"32"`, create.js:8). Legacy marker: `
 
 ### Rust target
 
-- Keep: field limits (32/128/64/32/300, ±999999), the 1 MB image limit, and dedication parsing as-is (mention/ID → user dedication, anything else → text dedication; there is no member prefix-search in the dedication flow to drop — that branch is dead here, see parseUser). Rust accepts PNG/JPEG/GIF plus WebP/AVIF using Discord's attachment content type and writes a fixed extension; Node's legacy extension list above remains historical behavior.
+- Keep: field limits (32/128/64/32/300, ±999999) and dedication parsing as-is (mention/ID → user dedication, anything else → text dedication; there is no member prefix-search in the dedication flow to drop — that branch is dead here, see parseUser). Rust accepts PNG/JPEG/GIF plus WebP/AVIF using Discord's attachment content type and writes a fixed extension; Node's 1 MB limit and extension list above remain historical behavior. Rust allows up to 26,148,864 bytes (25 MiB minus 64 KiB for the bot's multipart upload and embed); both declared size and streamed downloaded bytes are checked.
 - Change: validate **everything (including image) before** any DB write, inside one transaction. Trophy PK is UUIDv7, never shown to users; **name becomes UNIQUE per guild** — reject duplicates at create (migration renames legacy dupes to `"name legacyId"`). Value becomes an integer column. Drop the 150 cap (or raise via config). Store new images under `IMAGES_DIR/<server_id>/<uuid>.<ext>` and save the relative path in the DB. Store dedication as nullable `dedication_user_id` + nullable `dedication_text`.
 
 ---
