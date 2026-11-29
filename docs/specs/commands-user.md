@@ -151,6 +151,17 @@ For `/trophies guild`, every public page follows the server's
 public replies: otherwise any member pressing a shared button could expose
 the hidden trophies. This is a deliberate Rust behavior change.
 
+### `/holders` (Rust only)
+
+`/holders trophy [page]` is a public guild command. Trophy selection uses the
+same exact normalized-name lookup and autocomplete as `/show`. It lists distinct
+users who hold the trophy, with a copy count per user, ordered by count
+descending and then user ID ascending. Rows use mentions, so users who have
+left the server remain visible without per-user HTTP lookups. The list has 10
+users per page and shares the public previous/next buttons and fixed original
+message locale with `/trophies`. A removed trophy yields a clear empty state
+on the next button press. No database migration is needed.
+
 Parent command "See a list of trophies." with two subcommands (`trophies.js:5-18`). No permissions, no cooldown, public replies.
 
 ### /trophies user

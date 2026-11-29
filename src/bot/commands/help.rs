@@ -46,6 +46,7 @@ mod tests {
             "/clear",
             "/details",
             "/show",
+            "/holders",
             "/trophies",
             "/leaderboard",
             "/settings",

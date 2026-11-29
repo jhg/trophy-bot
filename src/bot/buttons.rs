@@ -330,6 +330,9 @@ async fn handle_trophy_page(
             )
             .await?
         }
+        commands::trophies::ListKind::Holders(trophy_id) => {
+            commands::holders::render(&data.db, guild_id.get() as i64, trophy_id, &locale, requested).await?
+        }
     };
     component
         .edit_response(

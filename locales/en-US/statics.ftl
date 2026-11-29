@@ -18,6 +18,7 @@ help-description =
 
     👥 **For everyone**
     • `/show` — showcase a trophy
+    • `/holders` — list the members who hold a trophy
     • `/trophies user | guild` — list a member's or the server's trophies
     • `/leaderboard` — ranking of members by score
 

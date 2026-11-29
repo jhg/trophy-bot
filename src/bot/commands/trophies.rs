@@ -12,6 +12,7 @@
 use poise::serenity_prelude as serenity;
 use sea_orm::sea_query::{Alias, Expr, ExprTrait, Order, Query};
 use sea_orm::{ConnectionTrait, DbErr};
+use uuid::Uuid;
 
 use crate::bot::Data;
 use crate::bot::util::{self, paginate};
@@ -28,6 +29,7 @@ pub const PER_PAGE: usize = 10;
 pub(crate) enum ListKind {
     Guild,
     User(u64),
+    Holders(Uuid),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +45,7 @@ impl Navigation {
         let kind = match self.kind {
             ListKind::Guild => "g".to_owned(),
             ListKind::User(id) => format!("u{id}"),
+            ListKind::Holders(id) => format!("h{}", id.simple()),
         };
         format!(
             "tpg:2:{}:{kind}:{}:{}",
@@ -66,7 +69,8 @@ impl Navigation {
         }
         let kind = match parts.next()? {
             "g" => ListKind::Guild,
-            user => ListKind::User(user.strip_prefix('u')?.parse().ok()?),
+            value if value.starts_with('u') => ListKind::User(value[1..].parse().ok()?),
+            value => ListKind::Holders(Uuid::parse_str(value.strip_prefix('h')?).ok()?),
         };
         let page = parts.next()?.parse().ok()?;
         if page == 0 {
@@ -438,7 +442,7 @@ mod tests {
     #[test]
     fn navigation_round_trips_and_rejects_invalid_ids() {
         use super::{ListKind, Navigation};
-        for kind in [ListKind::Guild, ListKind::User(42)] {
+        for kind in [ListKind::Guild, ListKind::User(42), ListKind::Holders(Uuid::now_v7())] {
             for next in [false, true] {
                 let navigation = Navigation {
                     kind,

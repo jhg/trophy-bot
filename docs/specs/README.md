@@ -45,6 +45,9 @@ Every slash command of the production bot, what it REALLY does (validated agains
 
 ## User-facing — [commands-user.md](commands-user.md)
 
+Rust also adds `/holders trophy [page]` to list the users who hold one trophy;
+see [commands-user.md](commands-user.md#holders-rust-only).
+
 | Command | Real behavior | Defects to fix in Rust |
 |---|---|---|
 | `/leaderboard` | Stored `trophyValue` desc, 10/page, medals top-3, quit-user filter (cache-based) | Rank numbers use the raw unclamped page option; CRASHES on departed users with formats 1–3; zero-score users excluded by truthiness; total = visible rows only. Rust: score computed via SUM (ADR 0006) |

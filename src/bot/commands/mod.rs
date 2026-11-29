@@ -1,7 +1,7 @@
 //! One file per slash command (implementation-plan C0). `all()` is the single
 //! registration point consumed by the framework in `src/bot/mod.rs`.
 //!
-//! All 24 commands are fully implemented; each file carries the poise handler
+//! All commands are implemented; each file carries the poise handler
 //! plus its business logic (or delegates to shared modules such as
 //! `crate::bot::render`).
 
@@ -19,6 +19,7 @@ mod edit;
 mod export;
 mod forgetme;
 mod help;
+pub(super) mod holders;
 mod imsafe;
 mod invite;
 mod leaderboard;
@@ -62,6 +63,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         details::details(),
         // User-facing
         show::show(),
+        holders::holders(),
         trophies::trophies(),
         leaderboard::leaderboard(),
         // Server administration
@@ -88,9 +90,9 @@ mod tests {
     }
 
     #[test]
-    fn registers_all_24_commands() {
+    fn registers_all_25_commands() {
         let commands = all();
-        assert_eq!(commands.len(), 24);
+        assert_eq!(commands.len(), 25);
 
         let expected = [
             "ping",
@@ -111,6 +113,7 @@ mod tests {
             "clear",
             "details",
             "show",
+            "holders",
             "trophies",
             "leaderboard",
             "settings",
