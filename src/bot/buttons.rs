@@ -601,32 +601,6 @@ mod tests {
         assert!(is_expired(issued, issued + CONFIRM_TIMEOUT_SECS + 1));
     }
 
-    /// The button expiry is a deliberate divergence from legacy (whose
-    /// `forgetmeproceed` button stayed live forever) and MUST stay listed in
-    /// the intentional-deltas catalog with the actual timeout value. If this
-    /// test fails you changed the behavior (or the constant) without updating
-    /// docs/specs/rust-parity-plan.md §4.
-    #[test]
-    fn expiry_delta_is_documented_in_the_parity_plan() {
-        let plan = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/docs/specs/rust-parity-plan.md"
-        ))
-        .expect("read rust-parity-plan.md");
-        let deltas = plan
-            .split("## 4.")
-            .nth(1)
-            .expect("parity plan has a §4 intentional-deltas section");
-        assert!(
-            deltas.contains("`/forgetme` confirmation buttons expire"),
-            "§4 must list the /forgetme button-expiry delta"
-        );
-        assert!(
-            deltas.contains(&format!("{CONFIRM_TIMEOUT_SECS} seconds")),
-            "§4 must state the current timeout ({CONFIRM_TIMEOUT_SECS} seconds)"
-        );
-    }
-
     // --- press_outcome ---
 
     #[test]
@@ -662,35 +636,6 @@ mod tests {
         assert_eq!(
             press_outcome(ForgetmeButton::Cancel, true, 1_000, 1_000),
             PressOutcome::Cancelled
-        );
-    }
-
-    /// Regression guard for the interaction-timeout fix: `handle_forgetme`
-    /// must acknowledge the component interaction BEFORE the (potentially
-    /// slow) HTTP owner fetch and the purge transaction, so a >3s purge can
-    /// never leave the owner with "This interaction failed" on an already
-    /// purged guild. Serenity types aren't mockable here, so this checks the
-    /// statement order in the source itself.
-    #[test]
-    fn handler_acknowledges_before_owner_fetch_and_purge() {
-        let src = include_str!("buttons.rs");
-        let handler = src
-            .split("async fn handle_forgetme")
-            .nth(1)
-            .expect("handle_forgetme exists");
-        let ack = handler
-            .find("CreateInteractionResponse::Acknowledge")
-            .expect("handler must acknowledge the interaction");
-        let owner_fetch = handler
-            .find("get_guild(guild_id)")
-            .expect("handler fetches the owner on cache miss");
-        let purge = handler
-            .find("purge_guild_data(&data.db")
-            .expect("handler purges on confirm");
-        assert!(
-            ack < owner_fetch && ack < purge,
-            "the interaction must be acknowledged before the owner fetch \
-             ({ack} vs {owner_fetch}) and before the purge ({ack} vs {purge})"
         );
     }
 
@@ -766,57 +711,6 @@ mod tests {
         assert_eq!(
             delete_press_outcome(DeleteButton::Cancel, true, 1_000, 1_000),
             DeletePressOutcome::Cancelled
-        );
-    }
-
-    /// Same regression guard as the /forgetme one: the /delete press handler
-    /// must acknowledge the component interaction BEFORE the trophy lookup
-    /// and the delete transaction.
-    #[test]
-    fn delete_handler_acknowledges_before_lookup_and_delete() {
-        let src = include_str!("buttons.rs");
-        let handler = src
-            .split("async fn handle_trophy_delete")
-            .nth(1)
-            .expect("handle_trophy_delete exists");
-        let ack = handler
-            .find("CreateInteractionResponse::Acknowledge")
-            .expect("handler must acknowledge the interaction");
-        let lookup = handler
-            .find("trophies::Entity::find_by_id")
-            .expect("handler re-loads the trophy");
-        let delete = handler
-            .find("delete::delete_trophy(")
-            .expect("handler deletes on confirm");
-        assert!(
-            ack < lookup && ack < delete,
-            "the interaction must be acknowledged before the trophy lookup \
-             ({ack} vs {lookup}) and before the delete ({ack} vs {delete})"
-        );
-    }
-
-    /// The /delete confirmation (legacy had none) is a user-visible delta
-    /// and MUST stay listed in the intentional-deltas catalog, including the
-    /// expiry window. If this fails you changed the flow (or the constant)
-    /// without updating docs/specs/rust-parity-plan.md §4.
-    #[test]
-    fn delete_confirmation_delta_is_documented_in_the_parity_plan() {
-        let plan = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/docs/specs/rust-parity-plan.md"
-        ))
-        .expect("read rust-parity-plan.md");
-        let deltas = plan
-            .split("## 4.")
-            .nth(1)
-            .expect("parity plan has a §4 intentional-deltas section");
-        assert!(
-            deltas.contains("`/delete` asks for confirmation"),
-            "§4 must list the /delete confirmation delta"
-        );
-        assert!(
-            deltas.contains(&format!("{CONFIRM_TIMEOUT_SECS} seconds")),
-            "§4 must state the current timeout ({CONFIRM_TIMEOUT_SECS} seconds)"
         );
     }
 

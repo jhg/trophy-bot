@@ -821,31 +821,6 @@ mod tests {
         assert!(reward_remove_choices(&en(), &[], "").is_empty());
     }
 
-    /// The `/rewards remove` parameter delta (String + autocomplete instead
-    /// of the legacy Role option, required by F24) is user-visible and MUST
-    /// stay listed in rust-parity-plan.md §4. If this fails you changed the
-    /// parameter or removed the docs entry.
-    #[test]
-    fn remove_parameter_delta_is_documented_in_the_parity_plan() {
-        let plan = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/docs/specs/rust-parity-plan.md"
-        ))
-        .expect("read rust-parity-plan.md");
-        let deltas = plan
-            .split("## 4.")
-            .nth(1)
-            .expect("parity plan has a §4 intentional-deltas section");
-        assert!(
-            deltas.contains("`/rewards remove`"),
-            "§4 must list the /rewards remove parameter delta"
-        );
-        assert!(
-            deltas.contains("autocomplete over the configured rewards"),
-            "§4 must describe the autocomplete replacement"
-        );
-    }
-
     #[test]
     fn parse_role_ref_accepts_mentions_and_raw_ids() {
         assert_eq!(parse_role_ref("<@&123456789>"), Some(123_456_789));

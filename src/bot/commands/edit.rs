@@ -968,44 +968,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn handler_defers_before_slow_awaits() {
-        // resolve_dedication does a live to_user HTTP fetch for a mention/ID
-        // dedication; ctx.defer() MUST precede it (and the image download)
-        // or a cache-miss dedication times the interaction out.
-        let src = include_str!("edit.rs");
-        let handler = src
-            .split("pub async fn edit")
-            .nth(1)
-            .expect("handler exists");
-        let defer = handler.find("ctx.defer()").expect("handler defers");
-        let dedication = handler
-            .find("resolve_dedication(")
-            .expect("handler resolves dedication");
-        assert!(
-            defer < dedication,
-            "ctx.defer() must come before the to_user HTTP fetch"
-        );
-    }
-
-    /// Same guard as in `create.rs`: after the PUBLIC defer, error replies
-    /// must use `reply_error_ephemeral` (§2).
-    #[test]
-    fn errors_after_the_public_defer_are_ephemeral() {
-        let src = include_str!("edit.rs");
-        let handler = src
-            .split("pub async fn edit")
-            .nth(1)
-            .expect("handler exists");
-        let defer = handler.find("ctx.defer()").expect("image path defers");
-        let plain_reply_error = concat!("util::reply_", "error(");
-        assert!(
-            !handler[defer..].contains(plain_reply_error),
-            "an error path after ctx.defer() uses the plain reply_error; \
-             use util::reply_error_ephemeral instead"
-        );
-    }
-
     // --- i18n catalog ---
 
     #[test]

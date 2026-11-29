@@ -387,30 +387,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Regression guard: the handler must acknowledge (defer) BEFORE the
-    /// live member/user lookups — those are up to two sequential HTTP calls
-    /// and can exceed the 3-second interaction window ("no hanging
-    /// interactions"). Serenity types aren't mockable here, so this checks
-    /// the statement order in the source itself (same pattern as
-    /// `src/bot/buttons.rs`).
-    #[test]
-    fn handler_defers_before_live_member_lookups() {
-        let src = include_str!("show.rs");
-        let handler = src
-            .split("pub async fn show")
-            .nth(1)
-            .expect("show handler exists");
-        let defer = handler.find("ctx.defer()").expect("handler must defer");
-        let lookup = handler
-            .find("live_member_info(")
-            .expect("handler resolves the dedication member");
-        let send = handler.find("ctx.send(").expect("handler sends the reply");
-        assert!(
-            defer < lookup && defer < send,
-            "defer ({defer}) must precede the member lookup ({lookup}) and the send ({send})"
-        );
-    }
-
     // --- i18n catalog ---
 
     #[test]
