@@ -9,8 +9,9 @@ services:
     volumes:
       - ./data:/app/data
       - ./images:/app/images
+      - ./legacy-images:/app/legacy-images:ro
       # Legacy quick.db snapshot, read-only — only needed for the one-shot
-      # data migration:  docker compose run --rm trophybot import --legacy-db /app/json.sqlite
+      # data migration:  ./dev.sh import (report saved under ./data/)
       - ./json.sqlite:/app/json.sqlite:ro
     # Graceful shutdown window (bot closes shards on SIGTERM).
     stop_grace_period: 30s

@@ -33,9 +33,9 @@ use sea_orm::{
 use uuid::Uuid;
 
 use crate::bot::commands::create::{
-    dedication_columns, parse_dedication, validate_fields, CreateError, Dedication,
+    CreateError, Dedication, dedication_columns, parse_dedication, validate_fields,
 };
-use crate::bot::{images, resolver, util, Context, Error};
+use crate::bot::{Context, Error, images, resolver, util};
 use crate::domain::normalize::normalize_name;
 use crate::entities::trophies;
 use crate::i18n::{self, LanguageIdentifier};
@@ -61,12 +61,27 @@ pub(crate) struct EditRequest {
 /// One entry of the change report (F37: built only from REAL changes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
-    Name { old: String, new: String },
-    Description { old: String, new: String },
-    Emoji { old: String, new: String },
+    Name {
+        old: String,
+        new: String,
+    },
+    Description {
+        old: String,
+        new: String,
+    },
+    Emoji {
+        old: String,
+        new: String,
+    },
     /// Display-ready sides; `None` renders as the localized "(none)".
-    Dedication { old: Option<String>, new: Option<String> },
-    Details { old: String, new: String },
+    Dedication {
+        old: Option<String>,
+        new: Option<String>,
+    },
+    Details {
+        old: String,
+        new: String,
+    },
     Image,
 }
 
@@ -102,22 +117,30 @@ pub(crate) fn plan_edit(current: &trophies::Model, request: EditRequest) -> Edit
 
     let name = match request.name {
         Some(new) if new != current.name => {
-            changes.push(Change::Name { old: current.name.clone(), new: new.clone() });
+            changes.push(Change::Name {
+                old: current.name.clone(),
+                new: new.clone(),
+            });
             new
         }
         _ => current.name.clone(),
     };
     let description = match request.description {
         Some(new) if new != current.description => {
-            changes
-                .push(Change::Description { old: current.description.clone(), new: new.clone() });
+            changes.push(Change::Description {
+                old: current.description.clone(),
+                new: new.clone(),
+            });
             new
         }
         _ => current.description.clone(),
     };
     let emoji = match request.emoji {
         Some(new) if new != current.emoji => {
-            changes.push(Change::Emoji { old: current.emoji.clone(), new: new.clone() });
+            changes.push(Change::Emoji {
+                old: current.emoji.clone(),
+                new: new.clone(),
+            });
             new
         }
         _ => current.emoji.clone(),
@@ -150,7 +173,10 @@ pub(crate) fn plan_edit(current: &trophies::Model, request: EditRequest) -> Edit
 
     let details = match request.details {
         Some(new) if new != current.details => {
-            changes.push(Change::Details { old: current.details.clone(), new: new.clone() });
+            changes.push(Change::Details {
+                old: current.details.clone(),
+                new: new.clone(),
+            });
             new
         }
         _ => current.details.clone(),
@@ -200,7 +226,14 @@ pub(crate) fn render_changes(locale: &LanguageIdentifier, changes: &[Change]) ->
 }
 
 fn line(locale: &LanguageIdentifier, key: &str, old: &str, new: &str) -> String {
-    i18n::t_args(locale, key, &[("old", old.to_string().into()), ("new", new.to_string().into())])
+    i18n::t_args(
+        locale,
+        key,
+        &[
+            ("old", old.to_string().into()),
+            ("new", new.to_string().into()),
+        ],
+    )
 }
 
 /// True when renaming to `normalized_name` would collide with ANOTHER trophy
@@ -243,9 +276,14 @@ pub(crate) async fn apply_edit(
     match active.update(db).await {
         Ok(model) => Ok(Ok(model)),
         Err(err)
-            if matches!(err.sql_err(), Some(sea_orm::SqlErr::UniqueConstraintViolation(_))) =>
+            if matches!(
+                err.sql_err(),
+                Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+            ) =>
         {
-            Ok(Err(CreateError::DuplicateName { name: plan.name.clone() }))
+            Ok(Err(CreateError::DuplicateName {
+                name: plan.name.clone(),
+            }))
         }
         Err(err) => Err(err.into()),
     }
@@ -263,7 +301,10 @@ async fn resolve_dedication(ctx: &Context<'_>, raw: &str) -> (Option<i64>, Optio
     let parsed = parse_dedication(raw);
     let fetched = match parsed {
         Dedication::User(id) => {
-            match serenity::UserId::new(id).to_user(ctx.serenity_context()).await {
+            match serenity::UserId::new(id)
+                .to_user(ctx.serenity_context())
+                .await
+            {
                 Ok(user) => Some(user.name.clone()),
                 Err(err) => {
                     log::debug!(
@@ -290,16 +331,20 @@ pub(crate) fn temp_filename(filename: &str) -> String {
 /// logged — the trophy then keeps serving the previous same-named file (or
 /// none), which beats having clobbered it before the update.
 pub(crate) async fn promote_image(temp: &str, dest: &str) {
-    promote_image_in(std::path::Path::new(images::IMAGES_DIR), temp, dest).await;
+    promote_image_in(&images::root(), temp, dest).await;
 }
 
 /// Directory-parameterized body of [`promote_image`] so tests run against a
 /// throwaway directory instead of the real `images/`.
 async fn promote_image_in(dir: &std::path::Path, temp: &str, dest: &str) {
+    if !images::is_safe_relative_name(temp) || !images::is_safe_relative_name(dest) {
+        log::error!("unsafe trophy image path during promotion");
+        return;
+    }
     if let Err(err) = tokio::fs::rename(dir.join(temp), dir.join(dest)).await {
         log::error!("failed to promote trophy image {temp} -> {dest}: {err}");
         // Same traversal guard as images::remove, scoped to `dir`.
-        if images::is_plain_filename(temp)
+        if images::is_safe_relative_name(temp)
             && let Err(err) = tokio::fs::remove_file(dir.join(temp)).await
             && err.kind() != std::io::ErrorKind::NotFound
         {
@@ -310,7 +355,12 @@ async fn promote_image_in(dir: &std::path::Path, temp: &str, dest: &str) {
 
 /// Edit an existing trophy for your server.
 #[allow(clippy::too_many_arguments)]
-#[poise::command(slash_command, guild_only, default_member_permissions = "MANAGE_GUILD", required_permissions = "MANAGE_GUILD")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "MANAGE_GUILD",
+    required_permissions = "MANAGE_GUILD"
+)]
 pub async fn edit(
     ctx: Context<'_>,
     #[description = "The trophy to be edited"]
@@ -384,7 +434,9 @@ pub async fn edit(
         && *normalized != current.normalized_name
         && rename_collides(db, guild_id, current.id, normalized).await?
     {
-        let err = CreateError::DuplicateName { name: name.clone().unwrap_or_default() };
+        let err = CreateError::DuplicateName {
+            name: name.clone().unwrap_or_default(),
+        };
         return util::reply_error(ctx, err.message(&locale), true).await;
     }
 
@@ -507,11 +559,19 @@ mod tests {
     }
 
     async fn insert(db: &DatabaseConnection, m: trophies::Model) -> trophies::Model {
-        if guilds::Entity::find_by_id(m.guild_id).one(db).await.unwrap().is_none() {
+        if guilds::Entity::find_by_id(m.guild_id)
+            .one(db)
+            .await
+            .unwrap()
+            .is_none()
+        {
             insert_guild(db, m.guild_id).await;
         }
         let active: trophies::ActiveModel = m.into();
-        trophies::Entity::insert(active).exec_with_returning(db).await.expect("insert trophy")
+        trophies::Entity::insert(active)
+            .exec_with_returning(db)
+            .await
+            .expect("insert trophy")
     }
 
     fn locale() -> LanguageIdentifier {
@@ -564,20 +624,32 @@ mod tests {
             },
         );
         assert_eq!(plan.name, "Platinum Medal");
-        assert_eq!(plan.normalized_name, "platinummedal", "normalized_name follows the rename");
+        assert_eq!(
+            plan.normalized_name, "platinummedal",
+            "normalized_name follows the rename"
+        );
         assert_eq!(plan.description, "New description");
         assert_eq!(plan.emoji, "🥇");
         assert_eq!(plan.details, "New details");
         assert_eq!(
             plan.changes,
             vec![
-                Change::Name { old: "Gold Medal".into(), new: "Platinum Medal".into() },
+                Change::Name {
+                    old: "Gold Medal".into(),
+                    new: "Platinum Medal".into()
+                },
                 Change::Description {
                     old: "Old description".into(),
                     new: "New description".into()
                 },
-                Change::Emoji { old: "🏆".into(), new: "🥇".into() },
-                Change::Details { old: "Old details".into(), new: "New details".into() },
+                Change::Emoji {
+                    old: "🏆".into(),
+                    new: "🥇".into()
+                },
+                Change::Details {
+                    old: "Old details".into(),
+                    new: "New details".into()
+                },
             ]
         );
     }
@@ -596,15 +668,24 @@ mod tests {
             },
         );
         assert!(plan.changes.is_empty());
-        assert_eq!(plan.dedication_text.as_deref(), Some("old-username"), "snapshot kept");
+        assert_eq!(
+            plan.dedication_text.as_deref(),
+            Some("old-username"),
+            "snapshot kept"
+        );
     }
 
     #[test]
     fn clearing_an_absent_dedication_is_not_a_change() {
         // F37: `"-"` on a trophy with no dedication reports nothing.
         let current = model(1, "Gold Medal");
-        let plan =
-            plan_edit(&current, EditRequest { dedication: Some((None, None)), ..Default::default() });
+        let plan = plan_edit(
+            &current,
+            EditRequest {
+                dedication: Some((None, None)),
+                ..Default::default()
+            },
+        );
         assert!(plan.changes.is_empty());
     }
 
@@ -623,20 +704,31 @@ mod tests {
         assert_eq!(plan.dedication_user_id, Some(42));
         assert_eq!(
             plan.changes,
-            vec![Change::Dedication { old: Some("mom".into()), new: Some("<@42>".into()) }]
+            vec![Change::Dedication {
+                old: Some("mom".into()),
+                new: Some("<@42>".into())
+            }]
         );
 
         // user -> cleared with "-"
         let mut current = model(1, "Gold Medal");
         current.dedication_user_id = Some(42);
         current.dedication_text = Some("ana".to_string());
-        let plan =
-            plan_edit(&current, EditRequest { dedication: Some((None, None)), ..Default::default() });
+        let plan = plan_edit(
+            &current,
+            EditRequest {
+                dedication: Some((None, None)),
+                ..Default::default()
+            },
+        );
         assert_eq!(plan.dedication_user_id, None);
         assert_eq!(plan.dedication_text, None);
         assert_eq!(
             plan.changes,
-            vec![Change::Dedication { old: Some("<@42>".into()), new: None }]
+            vec![Change::Dedication {
+                old: Some("<@42>".into()),
+                new: None
+            }]
         );
     }
 
@@ -646,7 +738,10 @@ mod tests {
         current.image = Some("1_old.png".to_string());
         let plan = plan_edit(
             &current,
-            EditRequest { image: Some("1_new.gif".into()), ..EditRequest::default() },
+            EditRequest {
+                image: Some("1_new.gif".into()),
+                ..EditRequest::default()
+            },
         );
         assert_eq!(plan.image.as_deref(), Some("1_new.gif"));
         assert_eq!(plan.changes, vec![Change::Image]);
@@ -663,20 +758,30 @@ mod tests {
         let text = render_changes(
             &locale(),
             &[
-                Change::Name { old: "Gold".into(), new: "Platinum".into() },
+                Change::Name {
+                    old: "Gold".into(),
+                    new: "Platinum".into(),
+                },
                 Change::Image,
             ],
         );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2);
-        assert!(lines[0].contains("Gold") && lines[0].contains("Platinum"), "got: {}", lines[0]);
+        assert!(
+            lines[0].contains("Gold") && lines[0].contains("Platinum"),
+            "got: {}",
+            lines[0]
+        );
     }
 
     #[test]
     fn cleared_dedication_renders_none_not_null() {
         let text = render_changes(
             &locale(),
-            &[Change::Dedication { old: Some("<@42>".into()), new: None }],
+            &[Change::Dedication {
+                old: Some("<@42>".into()),
+                new: None,
+            }],
         );
         assert!(text.contains("<@42>"), "got: {text}");
         assert!(text.contains("(none)"), "got: {text}");
@@ -695,9 +800,17 @@ mod tests {
         // Cosmetic rename (same normalized name) does not collide.
         assert!(!rename_collides(&db, 1, gold.id, "goldmedal").await.unwrap());
         // Another guild's trophy does not collide.
-        assert!(!rename_collides(&db, 1, gold.id, "bronzemedal").await.unwrap());
+        assert!(
+            !rename_collides(&db, 1, gold.id, "bronzemedal")
+                .await
+                .unwrap()
+        );
         // A sibling trophy does.
-        assert!(rename_collides(&db, 1, gold.id, "silvermedal").await.unwrap());
+        assert!(
+            rename_collides(&db, 1, gold.id, "silvermedal")
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -733,9 +846,16 @@ mod tests {
         assert_eq!(updated.created_at, created_at);
 
         // The rename is queryable: new name resolves, old does not.
-        let by_new = resolver::resolve_trophy(&db, 1, "platinum-MEDAL").await.unwrap();
+        let by_new = resolver::resolve_trophy(&db, 1, "platinum-MEDAL")
+            .await
+            .unwrap();
         assert_eq!(by_new.map(|t| t.id), Some(updated.id));
-        assert!(resolver::resolve_trophy(&db, 1, "Gold Medal").await.unwrap().is_none());
+        assert!(
+            resolver::resolve_trophy(&db, 1, "Gold Medal")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -748,13 +868,27 @@ mod tests {
         // index is the last line of defense past the precheck).
         let plan = plan_edit(
             &gold,
-            EditRequest { name: Some("SILVER! medal".into()), ..EditRequest::default() },
+            EditRequest {
+                name: Some("SILVER! medal".into()),
+                ..EditRequest::default()
+            },
         );
-        let result = apply_edit(&db, gold.clone(), &plan).await.expect("infra ok");
-        assert_eq!(result, Err(CreateError::DuplicateName { name: "SILVER! medal".into() }));
+        let result = apply_edit(&db, gold.clone(), &plan)
+            .await
+            .expect("infra ok");
+        assert_eq!(
+            result,
+            Err(CreateError::DuplicateName {
+                name: "SILVER! medal".into()
+            })
+        );
 
         // Nothing was written.
-        let still = trophies::Entity::find_by_id(gold.id).one(&db).await.unwrap().unwrap();
+        let still = trophies::Entity::find_by_id(gold.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(still.name, "Gold Medal");
     }
 
@@ -765,11 +899,17 @@ mod tests {
 
         let plan = plan_edit(
             &current,
-            EditRequest { name: Some("Gold Medal".into()), ..EditRequest::default() },
+            EditRequest {
+                name: Some("Gold Medal".into()),
+                ..EditRequest::default()
+            },
         );
         assert_eq!(
             plan.changes,
-            vec![Change::Name { old: "gold medal".into(), new: "Gold Medal".into() }]
+            vec![Change::Name {
+                old: "gold medal".into(),
+                new: "Gold Medal".into()
+            }]
         );
         let updated = apply_edit(&db, current, &plan).await.unwrap().unwrap();
         assert_eq!(updated.name, "Gold Medal");
@@ -800,6 +940,7 @@ mod tests {
         let dir = scratch_dir();
         let dest = images::filename(1, Uuid::now_v7(), "png");
         let temp = temp_filename(&dest);
+        std::fs::create_dir_all(dir.join("1")).unwrap();
         std::fs::write(dir.join(&dest), b"old bytes").unwrap();
         std::fs::write(dir.join(&temp), b"new bytes").unwrap();
 
@@ -818,6 +959,7 @@ mod tests {
     async fn promote_image_with_missing_temp_leaves_the_final_file_alone() {
         let dir = scratch_dir();
         let dest = images::filename(1, Uuid::now_v7(), "png");
+        std::fs::create_dir_all(dir.join("1")).unwrap();
         std::fs::write(dir.join(&dest), b"old bytes").unwrap();
 
         promote_image_in(&dir, &temp_filename(&dest), &dest).await;
@@ -832,10 +974,18 @@ mod tests {
         // dedication; ctx.defer() MUST precede it (and the image download)
         // or a cache-miss dedication times the interaction out.
         let src = include_str!("edit.rs");
-        let handler = src.split("pub async fn edit").nth(1).expect("handler exists");
+        let handler = src
+            .split("pub async fn edit")
+            .nth(1)
+            .expect("handler exists");
         let defer = handler.find("ctx.defer()").expect("handler defers");
-        let dedication = handler.find("resolve_dedication(").expect("handler resolves dedication");
-        assert!(defer < dedication, "ctx.defer() must come before the to_user HTTP fetch");
+        let dedication = handler
+            .find("resolve_dedication(")
+            .expect("handler resolves dedication");
+        assert!(
+            defer < dedication,
+            "ctx.defer() must come before the to_user HTTP fetch"
+        );
     }
 
     /// Same guard as in `create.rs`: after the PUBLIC defer, error replies
@@ -843,7 +993,10 @@ mod tests {
     #[test]
     fn errors_after_the_public_defer_are_ephemeral() {
         let src = include_str!("edit.rs");
-        let handler = src.split("pub async fn edit").nth(1).expect("handler exists");
+        let handler = src
+            .split("pub async fn edit")
+            .nth(1)
+            .expect("handler exists");
         let defer = handler.find("ctx.defer()").expect("image path defers");
         let plain_reply_error = concat!("util::reply_", "error(");
         assert!(
@@ -877,7 +1030,11 @@ mod tests {
             "edit-change-image",
             "edit-dedication-none",
         ] {
-            assert_ne!(i18n::t_args(&locale, key, args), key, "missing ftl message: {key}");
+            assert_ne!(
+                i18n::t_args(&locale, key, args),
+                key,
+                "missing ftl message: {key}"
+            );
         }
     }
 }

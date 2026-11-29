@@ -67,6 +67,8 @@ The consolidated remediation plan — command parity table, every defect above m
 
 ## Data handling
 
+Operational full backups and restores: [backup-restore.md](backup-restore.md).
+
 How data is stored, manipulated and migrated:
 
 - Per-command quick.db reads/writes: "Data operations" section inside each spec above.

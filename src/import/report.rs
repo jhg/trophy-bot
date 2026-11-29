@@ -2,7 +2,7 @@
 //!
 //! Every anomaly the importer encounters — skips, renames, roundings,
 //! default-fills, drops, dedupes and mismatches — is recorded here, written to
-//! JSON and summarized against the counts measured on the production snapshot.
+//! JSON and summarized for the imported snapshot.
 //! Cutover proceeds only after human review of this report.
 
 use serde::Serialize;
@@ -90,6 +90,9 @@ pub struct ExpiredImageUrl {
     pub guild_id: i64,
     pub legacy_id: String,
     pub url: String,
+    /// The request, HTTP, or filesystem error. The field name is kept for
+    /// compatibility even when expiry is not the cause.
+    pub reason: String,
 }
 
 /// One CDN image URL successfully downloaded into `images/`.
@@ -196,48 +199,40 @@ impl ImportReport {
         self.defaulted_fields.iter().filter(|d| d.field == "details").count() as u64
     }
 
-    /// `(metric, measured, expected)` rows; expected values are the counts
-    /// measured against the production snapshot (migration-import.md Phase 7).
-    pub fn summary_rows(&self) -> Vec<(&'static str, u64, u64)> {
+    /// Metrics from this import. Historical snapshots are documented separately.
+    pub fn summary_rows(&self) -> Vec<(&'static str, u64)> {
         vec![
-            ("guilds", self.guilds, 2_488),
-            ("tombstoned_guilds", self.tombstoned_guilds.len() as u64, 5),
-            ("corrupt_guilds", self.corrupt_guilds.len() as u64, 0),
-            ("trophies", self.trophies, 10_853),
-            ("defaulted_trophies", self.defaulted_trophies(), 43),
-            ("defaulted_details", self.defaulted_details(), 360),
-            ("invalid_field_values", self.invalid_fields.len() as u64, 0),
-            ("rounded_values", self.rounded_values.len() as u64, 44),
-            ("renamed_trophies", self.renamed_trophies.len() as u64, 643),
-            ("awards_inserted", self.awards_inserted, 60_554),
-            ("orphaned_awards", self.orphaned_awards.len() as u64, 0),
-            ("empty_award_users", self.empty_award_users, 1_284),
-            ("role_rewards_after_dedupe", self.role_rewards, 275),
-            ("deduped_rewards_removed", self.deduped_rewards.len() as u64, 12),
-            ("panels", self.panels, 461),
-            ("settings_rows", self.settings_rows, 162),
-            ("score_mismatches", self.score_mismatches.len() as u64, 133),
-            ("score_mismatches_legacy_drift", self.drift_mismatches(), 51),
-            ("score_mismatches_rounding", self.rounding_mismatches(), 82),
-            ("local_images_kept", self.local_images_kept, 2_493),
-            ("missing_image_files", self.missing_image_files.len() as u64, 200),
-            ("url_images", self.url_images(), 195),
-            ("orphan_disk_files", self.orphan_disk_files.len() as u64, 278),
+            ("guilds", self.guilds),
+            ("tombstoned_guilds", self.tombstoned_guilds.len() as u64),
+            ("corrupt_guilds", self.corrupt_guilds.len() as u64),
+            ("trophies", self.trophies),
+            ("defaulted_trophies", self.defaulted_trophies()),
+            ("defaulted_details", self.defaulted_details()),
+            ("invalid_field_values", self.invalid_fields.len() as u64),
+            ("rounded_values", self.rounded_values.len() as u64),
+            ("renamed_trophies", self.renamed_trophies.len() as u64),
+            ("awards_inserted", self.awards_inserted),
+            ("orphaned_awards", self.orphaned_awards.len() as u64),
+            ("empty_award_users", self.empty_award_users),
+            ("role_rewards_after_dedupe", self.role_rewards),
+            ("deduped_rewards_removed", self.deduped_rewards.len() as u64),
+            ("panels", self.panels),
+            ("settings_rows", self.settings_rows),
+            ("score_mismatches", self.score_mismatches.len() as u64),
+            ("score_mismatches_legacy_drift", self.drift_mismatches()),
+            ("score_mismatches_rounding", self.rounding_mismatches()),
+            ("local_images_kept", self.local_images_kept),
+            ("missing_image_files", self.missing_image_files.len() as u64),
+            ("url_images", self.url_images()),
+            ("orphan_disk_files", self.orphan_disk_files.len() as u64),
         ]
     }
 
-    /// Logs the measured-vs-expected summary table.
+    /// Logs the metrics for this snapshot without comparing it to another one.
     pub fn log_summary(&self) {
-        log::info!(
-            "{:<32} {:>10} {:>10}  {}",
-            "metric",
-            "measured",
-            "expected",
-            "status"
-        );
-        for (name, measured, expected) in self.summary_rows() {
-            let status = if measured == expected { "OK" } else { "MISMATCH" };
-            log::info!("{name:<32} {measured:>10} {expected:>10}  {status}");
+        log::info!("{:<32} {:>10}", "metric", "measured");
+        for (name, measured) in self.summary_rows() {
+            log::info!("{name:<32} {measured:>10}");
         }
     }
 }

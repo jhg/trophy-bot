@@ -44,6 +44,20 @@ cargo run                     # start the bot
 
 Other CLI subcommands: `status` / `down` / `fresh` / `refresh` / `reset` (schema migrations), `import --legacy-db <file>` (one-shot legacy quick.db data migration), `smoke` (end-to-end flow against the test guild).
 
+### Release with Supervisor
+
+Run `release.sh` on the deployment machine. It builds a CPU-optimized binary
+in `dist/`, copies `supervisord.conf`, creates `images/` and `logs/`, and creates
+`.env` from `.env.example` only if it is missing. Run the bot from that directory
+so relative `DATABASE_URL` and `IMAGES_DIR` paths resolve there. Add the copied
+`dist/supervisord.conf` as a program configuration to Supervisor. It runs the bot
+as `www-data`. When that user exists, run `release.sh` as root: it assigns
+`dist/` recursively to `www-data:www-data`, removes access for other users,
+leaves the binary, configuration and `.env` read-only, and makes `images/` and
+`logs/` writable by `www-data`. On machines without `www-data`, it skips those
+ownership and permission changes. Configure the production `DATABASE_URL` for
+PostgreSQL before starting the bot.
+
 ### Docker
 
 ```bash
@@ -57,8 +71,11 @@ The bot shuts down gracefully on `docker stop` (SIGTERM).
 ## Development
 
 * `cargo test` — full suite (no external services or production data needed).
-* `cargo test -- --ignored` — extra validations against a production data snapshot, if present.
 * Documentation index: [docs/README.md](docs/README.md). Contributions follow [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Bot logs use INFO by default; set `DEBUG=true` or pass `--debug` for more detail. Long Discord IDs
+are replaced with process-local aliases such as `[id:…]`, so related log lines
+can be followed during one run without recording the raw server or user ID.
 
 ## Support Server
 

@@ -30,6 +30,9 @@ poise = "0.6"
 
 # i18n
 fluent-templates = "0.14"
+tar = "0.4"
+zstd = "0.13"
+sha2 = "0.10"
 
 [profile.release]
 opt-level = 3

@@ -5,8 +5,8 @@ Source of truth: the JavaScript code at `globals.js`, `index.js` and `events/*.j
 declares `^14.6.0` — quick.db 7.1.3), read completely and validated on 2026-07-07.
 The prior markdown docs (CLAUDE.md, DISCORD_COMMANDS_DOCUMENTATION.md,
 COMMANDS_AND_FUNCTIONALITY.md) were AI-generated and contain errors; where they
-disagree with the code, this document wins. `TrophyBot-Copy/` is a backup and was ignored.
-The superseded documents referenced in the discrepancy sections live in `docs/archive/`.
+disagree with the code, this document wins. The legacy source is available in `TrophyBot-Copy/`.
+The superseded documents mentioned in discrepancy sections are no longer kept in this repository.
 
 ## Client & startup
 
@@ -142,6 +142,19 @@ commands**. Uses `@discordjs/rest` with API v9 routes.
 Random activities (globals.js:462-480): awarded-trophy count, created-trophy count, total
 commands, guild count, cached-user count, uptime (`timeFormat`), "Invite me with
 '/invite'", "We are the champion"; on any error, "Working harder than expected!".
+
+Activity details verified against `events/ready.js:32-34` and `globals.js:442-478`:
+`ready` first attempts an awarded-trophies activity with the old `setActivity(name,
+options)` call, then starts `changeActivity(client)` without awaiting it. That task
+immediately sets `Starting up!` as `ActivityType.Watching`, waits 10 seconds, and
+then picks from eight activity templates every 60 seconds (with a
+separate random wording choice for the command/server/user templates). The
+activity is visible on the bot profile; it does not send messages. The count
+templates read historical quick.db counters (`trophiesAwarded`, `trophies`,
+`commands.total`) or gateway cache sizes; the uptime template formats hours,
+minutes and seconds. The legacy loop has no shutdown signal and a failed
+`setActivity` rejects its unawaited task. The fallback text only covers an
+exception while *constructing* a random activity.
 
 ## Shared functions
 
@@ -493,6 +506,10 @@ Deletes each trophy's image file from `./images/`, sets `data.${guild.id} = -1`
 - **Member caching**: replace `AttemptToFetchUsers`/`attemptFetchIfCacheCleared` heuristics
   with targeted member fetches (Serenity chunking or per-page `members.fetch`) — do not
   port the daily full-fleet fetch.
+- **Activity rotation**: retain the quiet profile activity and its eight themes,
+  including the `/invite` promotion. Use the corrected live Rust statistics for
+  counts, one periodic task, and graceful shutdown; do not copy the
+  unawaited task, stale quick.db counters, or the invalid initial call.
 - **Ephemeral**: with Poise, defer per-command (`ephemeral` where intended) instead of a
   blanket public defer.
 - Preserve exact user-visible strings where continuity matters: colors, medal/row format

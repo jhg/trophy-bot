@@ -1,6 +1,6 @@
 # Trophy Bot documentation
 
-Documentation for the Rust rewrite of Trophy Bot. All content here is validated against the real Node.js source and production data — earlier scattered markdown docs were consolidated into this tree and archived under `docs/archive/`. The legacy Node.js source was removed from the repo root after the migration; spec citations (`file.js:line`) map to the full copy kept under `TrophyBot-Copy/`.
+Documentation for the Rust rewrite of Trophy Bot. Legacy behavior in the specs was validated against the Node.js source and production data. Superseded draft documents have been removed. Spec citations (`file.js:line`) map to the copy under `TrophyBot-Copy/`.
 
 ## Structure
 
@@ -21,6 +21,7 @@ Documentation for the Rust rewrite of Trophy Bot. All content here is validated 
 | [specs/rust-parity-plan.md](specs/rust-parity-plan.md) | Master remediation plan: command parity table, every defect → its fix (F1–F37), intentional deltas, acceptance criteria |
 | [specs/schema.md](specs/schema.md) | Definitive column-level database schema: tables, types, nullability, indexes, portability notes |
 | [specs/i18n.md](specs/i18n.md) | Localization: Fluent catalogs, locale resolution from the interaction, rules for command code |
+| [specs/backup-restore.md](specs/backup-restore.md) | Portable full backup and restore of database, referenced images, and `.env` |
 | [specs/implementation-plan.md](specs/implementation-plan.md) | Ordered code-migration plan: phases, command implementation order C0–C17 with their F-fixes, local validation gates |
 
 ## Runbooks

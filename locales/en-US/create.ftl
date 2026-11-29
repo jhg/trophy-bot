@@ -10,7 +10,7 @@ create-error-dedication-too-long = The dedication of the trophy can't be longer 
 create-error-value-out-of-range = The value of the trophy must be between { $min } and { $max }.
 create-error-guild-full = This server already has { $max } trophies. Delete one before creating a new one.
 create-error-duplicate-name = A trophy named "{ $name }" already exists in this server. Trophy names must be unique.
-create-error-image-type = The trophy image must be a PNG, JPG, JPEG or GIF file.
+create-error-image-type = The trophy image must be a PNG, JPG, JPEG, GIF, WebP or AVIF file.
 create-error-image-too-large = The trophy image can't be larger than 1 MB.
 create-error-image-download = I couldn't download the trophy image. Please try again.
 

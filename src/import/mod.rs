@@ -1,5 +1,5 @@
 //! Legacy data importer (`trophy-bot import`): quick.db JSON blobs → normalized
-//! schema. Algorithm and expected counts: `docs/specs/migration-import.md`.
+//! schema. Algorithm and historical snapshot counts: `docs/specs/migration-import.md`.
 //!
 //! Phases: 0 load/validate (done by `crate::legacy`), 1 bot stats, 2 guilds,
 //! 3 trophies, 4 awards, 5 rewards/panels/settings, 6 images, 7 validation +
@@ -16,7 +16,7 @@ use crate::entities::{
     bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies, user_trophies,
 };
 use crate::legacy::{GuildEntry, LegacyData, LegacyGuild, LegacyTrophy, LegacyUser};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::NaiveDateTime;
 use sea_orm::{
     ActiveModelTrait, ConnectionTrait, DatabaseConnection, EntityTrait, NotSet, PaginatorTrait,
@@ -26,9 +26,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
-
-/// Where [`run`] writes the JSON import report.
-pub const DEFAULT_REPORT_PATH: &str = "./import-report.json";
 
 /// Defaults applied to incomplete legacy trophies (Phase 3, reported).
 const DEFAULT_DESCRIPTION: &str = "No description provided";
@@ -50,8 +47,10 @@ const TROPHY_VALUE_MAX: f64 = 999_999.0;
 
 /// Tunables for the importer; production uses [`Default`].
 pub struct ImportOptions {
-    /// Directory holding legacy trophy images (and receiving CDN downloads).
+    /// Directory holding flat legacy trophy images.
     pub images_dir: PathBuf,
+    /// Root for the new per-server image layout.
+    pub target_images_dir: PathBuf,
     /// Per-request timeout for best-effort CDN downloads.
     pub http_timeout: Duration,
     /// Maximum concurrent CDN downloads.
@@ -62,6 +61,7 @@ impl Default for ImportOptions {
     fn default() -> Self {
         Self {
             images_dir: PathBuf::from("./images"),
+            target_images_dir: crate::bot::images::root(),
             http_timeout: Duration::from_secs(5),
             download_concurrency: 16,
         }
@@ -69,15 +69,23 @@ impl Default for ImportOptions {
 }
 
 /// CLI entry point: loads the legacy quick.db file, imports it, writes the
-/// JSON report to [`DEFAULT_REPORT_PATH`] and logs the summary table.
-pub async fn run(db: &DatabaseConnection, legacy_db_path: &str) -> Result<()> {
+/// JSON report to the requested path and logs the summary table.
+pub async fn run(
+    db: &DatabaseConnection,
+    legacy_db_path: &str,
+    images_dir: &str,
+    report_path: &str,
+) -> Result<()> {
     let data = LegacyData::load(legacy_db_path).await?;
-    let report = import_data(db, &data, &ImportOptions::default()).await?;
+    let opts = ImportOptions {
+        images_dir: PathBuf::from(images_dir),
+        ..ImportOptions::default()
+    };
+    let report = import_data(db, &data, &opts).await?;
 
     let json = serde_json::to_string_pretty(&report).context("serializing import report")?;
-    std::fs::write(DEFAULT_REPORT_PATH, json)
-        .with_context(|| format!("writing {DEFAULT_REPORT_PATH}"))?;
-    log::info!("import report written to {DEFAULT_REPORT_PATH}");
+    std::fs::write(report_path, json).with_context(|| format!("writing {report_path}"))?;
+    log::info!("import report written to {report_path}");
     report.log_summary();
     Ok(())
 }
@@ -114,7 +122,9 @@ pub async fn import_data(
     insert_rewards(&txn, &prepared, now, &mut report).await?;
     insert_panels(&txn, &prepared, now, &mut report).await?;
     insert_settings(&txn, &prepared, now, &mut report).await?;
-    txn.commit().await.context("committing import transaction")?;
+    txn.commit()
+        .await
+        .context("committing import transaction")?;
 
     // Phase 7: score validation — report only, never reconciled (ADR 0006).
     validate_scores(&prepared, &mut report);
@@ -259,7 +269,9 @@ fn prepare_guild(
     now: NaiveDateTime,
     report: &mut ImportReport,
 ) -> Result<PreparedGuild> {
-    let guild_id: i64 = key.parse().with_context(|| format!("non-numeric guild key `{key}`"))?;
+    let guild_id: i64 = key
+        .parse()
+        .with_context(|| format!("non-numeric guild key `{key}`"))?;
 
     let trophies = prepare_trophies(guild_id, guild, now, report);
     let (awards, score_checks) = prepare_awards(guild_id, guild, &trophies, report)?;
@@ -270,10 +282,16 @@ fn prepare_guild(
         .map(|p| -> Result<PreparedPanel> {
             Ok(PreparedPanel {
                 channel_id: p.channel.parse().with_context(|| {
-                    format!("guild {guild_id}: non-numeric panel channel `{}`", p.channel)
+                    format!(
+                        "guild {guild_id}: non-numeric panel channel `{}`",
+                        p.channel
+                    )
                 })?,
                 message_id: p.message.parse().with_context(|| {
-                    format!("guild {guild_id}: non-numeric panel message `{}`", p.message)
+                    format!(
+                        "guild {guild_id}: non-numeric panel message `{}`",
+                        p.message
+                    )
                 })?,
             })
         })
@@ -304,8 +322,10 @@ fn prepare_trophies(
     let mut defs: Vec<(&str, &LegacyTrophy)> = guild.trophy_defs().collect();
     defs.sort_by_key(|(id, _)| (id.parse::<u64>().ok(), id.to_string()));
 
-    let pairs: Vec<(String, String)> =
-        defs.iter().map(|(id, t)| ((*id).to_string(), t.name.clone())).collect();
+    let pairs: Vec<(String, String)> = defs
+        .iter()
+        .map(|(id, t)| ((*id).to_string(), t.name.clone()))
+        .collect();
     let mut new_names: HashMap<String, String> = HashMap::new();
     for rename in plan_renames(&pairs) {
         report.renamed_trophies.push(RenamedTrophy {
@@ -319,7 +339,14 @@ fn prepare_trophies(
 
     defs.into_iter()
         .map(|(legacy_id, t)| {
-            prepare_trophy(guild_id, legacy_id, t, new_names.remove(legacy_id), now, report)
+            prepare_trophy(
+                guild_id,
+                legacy_id,
+                t,
+                new_names.remove(legacy_id),
+                now,
+                report,
+            )
         })
         .collect()
 }
@@ -513,7 +540,10 @@ fn prepare_awards(
                 Some(trophy) => {
                     rounded_sum += i64::from(trophy.value);
                     raw_sum += trophy.raw_value;
-                    awards.push(PreparedAward { user_id, trophy_id: trophy.id });
+                    awards.push(PreparedAward {
+                        user_id,
+                        trophy_id: trophy.id,
+                    });
                 }
                 None => report.orphaned_awards.push(OrphanedAward {
                     guild_id,
@@ -575,7 +605,10 @@ fn prepare_rewards(
                 removed_requirement: *removed,
             });
         }
-        rewards.push(PreparedReward { role_id, requirement: kept });
+        rewards.push(PreparedReward {
+            role_id,
+            requirement: kept,
+        });
     }
     Ok(rewards)
 }
@@ -842,9 +875,10 @@ mod tests {
     //! Phase rules under test: `docs/specs/migration-import.md`.
 
     use super::report::MismatchKind;
-    use super::{import_data, ImportOptions, DEFAULT_DETAILS};
+    use super::{DEFAULT_DETAILS, ImportOptions, import_data};
     use crate::entities::{
-        bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies, user_trophies,
+        bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies,
+        user_trophies,
     };
     use crate::legacy::{LegacyBot, LegacyData};
     use crate::migrations::Migrator;
@@ -906,7 +940,9 @@ mod tests {
         // otherwise get its own private database.
         let mut options = ConnectOptions::new("sqlite::memory:");
         options.max_connections(1).sqlx_logging(false);
-        let db = Database::connect(options).await.expect("connect to in-memory sqlite");
+        let db = Database::connect(options)
+            .await
+            .expect("connect to in-memory sqlite");
         Migrator::fresh(&db).await.expect("apply migrations");
         db
     }
@@ -931,7 +967,9 @@ mod tests {
     async fn import_fixture() -> (DatabaseConnection, super::ImportReport) {
         let db = fresh_db().await;
         let data = legacy_from_json(FIXTURE);
-        let report = import_data(&db, &data, &opts_no_images()).await.expect("import fixture");
+        let report = import_data(&db, &data, &opts_no_images())
+            .await
+            .expect("import fixture");
         (db, report)
     }
 
@@ -949,7 +987,9 @@ mod tests {
     async fn refuses_to_import_into_non_empty_target() {
         let db = fresh_db().await;
         let data = legacy_from_json(FIXTURE);
-        import_data(&db, &data, &opts_no_images()).await.expect("first import into empty target");
+        import_data(&db, &data, &opts_no_images())
+            .await
+            .expect("first import into empty target");
 
         let err = import_data(&db, &data, &opts_no_images())
             .await
@@ -960,7 +1000,10 @@ mod tests {
         );
 
         // Nothing was duplicated by the refused run.
-        let count = guilds::Entity::find().count(&db).await.expect("count guilds");
+        let count = guilds::Entity::find()
+            .count(&db)
+            .await
+            .expect("count guilds");
         assert_eq!(count, 2);
     }
 
@@ -984,16 +1027,27 @@ mod tests {
             .map(|g| g.id)
             .collect();
         assert_eq!(ids.len(), 2);
-        assert!(ids.contains(&100) && ids.contains(&300), "only valid guilds imported: {ids:?}");
+        assert!(
+            ids.contains(&100) && ids.contains(&300),
+            "only valid guilds imported: {ids:?}"
+        );
     }
 
     #[tokio::test]
     async fn imsafe_absent_imports_as_false() {
         let (db, _) = import_fixture().await;
 
-        let safe = guilds::Entity::find_by_id(100).one(&db).await.unwrap().expect("guild 100");
+        let safe = guilds::Entity::find_by_id(100)
+            .one(&db)
+            .await
+            .unwrap()
+            .expect("guild 100");
         assert!(safe.is_safe);
-        let unsafe_guild = guilds::Entity::find_by_id(300).one(&db).await.unwrap().expect("guild 300");
+        let unsafe_guild = guilds::Entity::find_by_id(300)
+            .one(&db)
+            .await
+            .unwrap()
+            .expect("guild 300");
         assert!(!unsafe_guild.is_safe, "absent imsafe must import as false");
     }
 
@@ -1001,9 +1055,21 @@ mod tests {
     async fn float_values_rounded_half_away_from_zero_and_reported() {
         let (db, report) = import_fixture().await;
 
-        assert_eq!(trophy(&db, 100, "2").await.value, 9, "8.5 rounds away from zero to 9");
-        assert_eq!(trophy(&db, 100, "3").await.value, -3, "-2.5 rounds away from zero to -3");
-        assert_eq!(trophy(&db, 100, "1").await.value, 10, "integer values unchanged");
+        assert_eq!(
+            trophy(&db, 100, "2").await.value,
+            9,
+            "8.5 rounds away from zero to 9"
+        );
+        assert_eq!(
+            trophy(&db, 100, "3").await.value,
+            -3,
+            "-2.5 rounds away from zero to -3"
+        );
+        assert_eq!(
+            trophy(&db, 100, "1").await.value,
+            10,
+            "integer values unchanged"
+        );
 
         assert_eq!(report.rounded_values.len(), 2);
         let by_id: HashMap<&str, (f64, i32)> = report
@@ -1021,7 +1087,11 @@ mod tests {
 
         assert_eq!(trophy(&db, 100, "1").await.name, "test 1");
         assert_eq!(trophy(&db, 100, "2").await.name, "test 2");
-        assert_eq!(trophy(&db, 100, "3").await.name, "Unique", "non-colliding names untouched");
+        assert_eq!(
+            trophy(&db, 100, "3").await.name,
+            "Unique",
+            "non-colliding names untouched"
+        );
 
         assert_eq!(report.renamed_trophies.len(), 2);
         for rename in &report.renamed_trophies {
@@ -1042,15 +1112,24 @@ mod tests {
 
         // 500 → "1","1","2" (orphan "99" dropped); 502 → "1".
         assert_eq!(report.awards_inserted, 4);
-        let all = user_trophies::Entity::find().all(&db).await.expect("query awards");
+        let all = user_trophies::Entity::find()
+            .all(&db)
+            .await
+            .expect("query awards");
         assert_eq!(all.len(), 4);
-        assert!(all.iter().all(|a| a.awarded_by.is_none()), "legacy never tracked awarded_by");
+        assert!(
+            all.iter().all(|a| a.awarded_by.is_none()),
+            "legacy never tracked awarded_by"
+        );
 
         let trophy_one = trophy(&db, 100, "1").await;
         let user_500: Vec<_> = all.iter().filter(|a| a.user_id == 500).collect();
         assert_eq!(user_500.len(), 3, "duplicates are one row each");
         assert_eq!(
-            user_500.iter().filter(|a| a.trophy_id == trophy_one.id).count(),
+            user_500
+                .iter()
+                .filter(|a| a.trophy_id == trophy_one.id)
+                .count(),
             2,
             "the duplicated element produces two rows for the same trophy"
         );
@@ -1067,7 +1146,14 @@ mod tests {
 
         assert_eq!(report.orphaned_awards.len(), 1);
         let orphan = &report.orphaned_awards[0];
-        assert_eq!((orphan.guild_id, orphan.user_id, orphan.legacy_trophy_id.as_str()), (100, 500, "99"));
+        assert_eq!(
+            (
+                orphan.guild_id,
+                orphan.user_id,
+                orphan.legacy_trophy_id.as_str()
+            ),
+            (100, 500, "99")
+        );
 
         // No award row points at a nonexistent trophy.
         let trophy_ids: Vec<_> = trophies::Entity::find()
@@ -1077,7 +1163,11 @@ mod tests {
             .into_iter()
             .map(|t| t.id)
             .collect();
-        for award in user_trophies::Entity::find().all(&db).await.expect("query awards") {
+        for award in user_trophies::Entity::find()
+            .all(&db)
+            .await
+            .expect("query awards")
+        {
             assert!(trophy_ids.contains(&award.trophy_id));
         }
     }
@@ -1100,17 +1190,29 @@ mod tests {
     async fn rewards_deduped_keeping_lowest_requirement() {
         let (db, report) = import_fixture().await;
 
-        let rows = role_rewards::Entity::find().all(&db).await.expect("query rewards");
+        let rows = role_rewards::Entity::find()
+            .all(&db)
+            .await
+            .expect("query rewards");
         let by_role: HashMap<i64, i32> = rows.iter().map(|r| (r.role_id, r.requirement)).collect();
         assert_eq!(rows.len(), 2);
-        assert_eq!(by_role.get(&700), Some(&50), "lowest requirement kept for the duplicated role");
+        assert_eq!(
+            by_role.get(&700),
+            Some(&50),
+            "lowest requirement kept for the duplicated role"
+        );
         assert_eq!(by_role.get(&701), Some(&5));
 
         assert_eq!(report.role_rewards, 2);
         assert_eq!(report.deduped_rewards.len(), 1);
         let removed = &report.deduped_rewards[0];
         assert_eq!(
-            (removed.guild_id, removed.role_id, removed.kept_requirement, removed.removed_requirement),
+            (
+                removed.guild_id,
+                removed.role_id,
+                removed.kept_requirement,
+                removed.removed_requirement
+            ),
             (100, 700, 50, 100)
         );
     }
@@ -1131,7 +1233,10 @@ mod tests {
         assert_eq!(row.stack_roles, None);
         assert_eq!(row.hide_unused_trophies, None);
 
-        let none = guild_settings::Entity::find_by_id(300).one(&db).await.expect("query 300");
+        let none = guild_settings::Entity::find_by_id(300)
+            .one(&db)
+            .await
+            .expect("query 300");
         assert!(none.is_none(), "empty legacy settings map produces no row");
     }
 
@@ -1147,11 +1252,13 @@ mod tests {
             .expect("guild 100 panel");
         assert_eq!(panel.channel_id, 901);
         assert_eq!(panel.message_id, 900);
-        assert!(leaderboard_panels::Entity::find_by_id(300)
-            .one(&db)
-            .await
-            .expect("query 300 panel")
-            .is_none());
+        assert!(
+            leaderboard_panels::Entity::find_by_id(300)
+                .one(&db)
+                .await
+                .expect("query 300 panel")
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -1170,7 +1277,10 @@ mod tests {
             .map(|d| d.field)
             .collect();
         for field in ["creator", "created", "signed", "details"] {
-            assert!(defaulted.contains(&field), "field `{field}` must be reported: {defaulted:?}");
+            assert!(
+                defaulted.contains(&field),
+                "field `{field}` must be reported: {defaulted:?}"
+            );
         }
 
         // Complete trophy keeps its legacy data, including the ms timestamp.
@@ -1180,7 +1290,9 @@ mod tests {
         assert_eq!(complete.details, "the details");
         assert_eq!(
             complete.created_at,
-            chrono::DateTime::from_timestamp_millis(1_600_000_000_000).unwrap().naive_utc()
+            chrono::DateTime::from_timestamp_millis(1_600_000_000_000)
+                .unwrap()
+                .naive_utc()
         );
 
         // Dedication normalization: user + name → both columns.
@@ -1198,7 +1310,10 @@ mod tests {
         let (db, report) = import_fixture().await;
 
         let texty = trophy(&db, 100, "4").await;
-        assert_eq!(texty.dedication_user_id, None, "text-only dedication has no user id");
+        assert_eq!(
+            texty.dedication_user_id, None,
+            "text-only dedication has no user id"
+        );
         assert_eq!(texty.dedication_text.as_deref(), Some("For the fans"));
         // A normal shape, not an anomaly: nothing reported for this trophy.
         assert!(report.defaulted_fields.iter().all(|d| d.legacy_id != "4"));
@@ -1224,13 +1339,21 @@ mod tests {
           }
         }"#;
         let db = fresh_db().await;
-        let report =
-            import_data(&db, &legacy_from_json(fixture), &opts_no_images()).await.expect("import");
+        let report = import_data(&db, &legacy_from_json(fixture), &opts_no_images())
+            .await
+            .expect("import");
 
         let odd = trophy(&db, 600, "1").await;
         assert_eq!(odd.creator_user_id, None, "non-numeric creator → NULL");
-        assert_eq!(odd.dedication_user_id, None, "non-numeric dedication user → NULL");
-        assert_eq!(odd.dedication_text.as_deref(), Some("text"), "dedication text still kept");
+        assert_eq!(
+            odd.dedication_user_id, None,
+            "non-numeric dedication user → NULL"
+        );
+        assert_eq!(
+            odd.dedication_text.as_deref(),
+            Some("text"),
+            "dedication text still kept"
+        );
 
         let invalid: HashMap<&str, &str> = report
             .invalid_fields
@@ -1271,13 +1394,29 @@ mod tests {
             .await
             .expect("out-of-range values must not abort the import");
 
-        assert_eq!(trophy(&db, 600, "1").await.value, 999_999, "clamped to the upper CHECK bound");
-        assert_eq!(trophy(&db, 600, "2").await.value, -999_999, "clamped to the lower CHECK bound");
+        assert_eq!(
+            trophy(&db, 600, "1").await.value,
+            999_999,
+            "clamped to the upper CHECK bound"
+        );
+        assert_eq!(
+            trophy(&db, 600, "2").await.value,
+            -999_999,
+            "clamped to the lower CHECK bound"
+        );
 
         assert_eq!(report.invalid_fields.len(), 2);
-        assert!(report.invalid_fields.iter().all(|f| f.guild_id == 600 && f.field == "value"));
-        let invalid: HashMap<&str, &str> =
-            report.invalid_fields.iter().map(|f| (f.legacy_id.as_str(), f.value.as_str())).collect();
+        assert!(
+            report
+                .invalid_fields
+                .iter()
+                .all(|f| f.guild_id == 600 && f.field == "value")
+        );
+        let invalid: HashMap<&str, &str> = report
+            .invalid_fields
+            .iter()
+            .map(|f| (f.legacy_id.as_str(), f.value.as_str()))
+            .collect();
         assert_eq!(invalid.get("1"), Some(&"10000000"));
         assert_eq!(invalid.get("2"), Some(&"-10000000.5"));
         // The clamp is reported as invalid, not double-reported as a rounding.
@@ -1314,11 +1453,20 @@ mod tests {
             .await
             .expect("query settings")
             .expect("guild 600 has a settings row");
-        assert_eq!(row.stack_roles, None, "out-of-range index → NULL (code-side default)");
+        assert_eq!(
+            row.stack_roles, None,
+            "out-of-range index → NULL (code-side default)"
+        );
         assert_eq!(row.leaderboard_format, Some(2), "valid keys unaffected");
 
         // Guild 601's only key is invalid → no row at all, like empty settings.
-        assert!(guild_settings::Entity::find_by_id(601).one(&db).await.expect("query 601").is_none());
+        assert!(
+            guild_settings::Entity::find_by_id(601)
+                .one(&db)
+                .await
+                .expect("query 601")
+                .is_none()
+        );
 
         assert_eq!(report.invalid_fields.len(), 2);
         assert!(report.invalid_fields.iter().all(|f| f.field == "setting"));
@@ -1352,19 +1500,36 @@ mod tests {
             .await
             .expect("invalid reward requirements must not abort the import");
 
-        let rows = role_rewards::Entity::find().all(&db).await.expect("query rewards");
+        let rows = role_rewards::Entity::find()
+            .all(&db)
+            .await
+            .expect("query rewards");
         assert_eq!(rows.len(), 1, "only the valid reward is imported");
         assert_eq!((rows[0].role_id, rows[0].requirement), (701, 5));
         assert_eq!(report.role_rewards, 1);
 
         assert_eq!(report.invalid_fields.len(), 2);
-        assert!(report.invalid_fields.iter().all(|f| f.guild_id == 600
-            && f.field == "reward.requirement"));
-        let invalid: HashMap<&str, &str> =
-            report.invalid_fields.iter().map(|f| (f.legacy_id.as_str(), f.value.as_str())).collect();
-        assert_eq!(invalid.get("700"), Some(&"0"), "below the CHECK minimum of 1");
+        assert!(
+            report
+                .invalid_fields
+                .iter()
+                .all(|f| f.guild_id == 600 && f.field == "reward.requirement")
+        );
+        let invalid: HashMap<&str, &str> = report
+            .invalid_fields
+            .iter()
+            .map(|f| (f.legacy_id.as_str(), f.value.as_str()))
+            .collect();
+        assert_eq!(
+            invalid.get("700"),
+            Some(&"0"),
+            "below the CHECK minimum of 1"
+        );
         assert_eq!(invalid.get("702"), Some(&"4294967296"), "beyond i32");
-        assert!(report.deduped_rewards.is_empty(), "dropped entries are not dedupe removals");
+        assert!(
+            report.deduped_rewards.is_empty(),
+            "dropped entries are not dedupe removals"
+        );
     }
 
     /// The emptiness check must also cover `bot_stats` — the one imported table
@@ -1389,9 +1554,15 @@ mod tests {
         let err = import_data(&db, &legacy_from_json("{}"), &opts_no_images())
             .await
             .expect_err("must refuse a target with bot_stats rows");
-        assert!(err.to_string().contains("refusing to import"), "clear refusal expected: {err:#}");
+        assert!(
+            err.to_string().contains("refusing to import"),
+            "clear refusal expected: {err:#}"
+        );
 
-        let count = bot_stats::Entity::find().count(&db).await.expect("count bot_stats");
+        let count = bot_stats::Entity::find()
+            .count(&db)
+            .await
+            .expect("count bot_stats");
         assert_eq!(count, 1, "the refused run must not touch existing rows");
     }
 
@@ -1421,16 +1592,47 @@ mod tests {
         let err = import_data(&db, &legacy_from_json(fixture), &opts_no_images())
             .await
             .expect_err("duplicate guild ids must fail the import");
-        assert!(err.to_string().contains("inserting guilds"), "failure is the guilds insert: {err:#}");
+        assert!(
+            err.to_string().contains("inserting guilds"),
+            "failure is the guilds insert: {err:#}"
+        );
 
         // Every phase that inserted before the failure was rolled back.
-        assert_eq!(bot_stats::Entity::find().count(&db).await.unwrap(), 0, "bot_stats rolled back");
-        assert_eq!(guilds::Entity::find().count(&db).await.unwrap(), 0, "guilds rolled back");
-        assert_eq!(trophies::Entity::find().count(&db).await.unwrap(), 0, "trophies rolled back");
-        assert_eq!(user_trophies::Entity::find().count(&db).await.unwrap(), 0, "awards rolled back");
-        assert_eq!(role_rewards::Entity::find().count(&db).await.unwrap(), 0, "rewards rolled back");
-        assert_eq!(leaderboard_panels::Entity::find().count(&db).await.unwrap(), 0, "panels rolled back");
-        assert_eq!(guild_settings::Entity::find().count(&db).await.unwrap(), 0, "settings rolled back");
+        assert_eq!(
+            bot_stats::Entity::find().count(&db).await.unwrap(),
+            0,
+            "bot_stats rolled back"
+        );
+        assert_eq!(
+            guilds::Entity::find().count(&db).await.unwrap(),
+            0,
+            "guilds rolled back"
+        );
+        assert_eq!(
+            trophies::Entity::find().count(&db).await.unwrap(),
+            0,
+            "trophies rolled back"
+        );
+        assert_eq!(
+            user_trophies::Entity::find().count(&db).await.unwrap(),
+            0,
+            "awards rolled back"
+        );
+        assert_eq!(
+            role_rewards::Entity::find().count(&db).await.unwrap(),
+            0,
+            "rewards rolled back"
+        );
+        assert_eq!(
+            leaderboard_panels::Entity::find().count(&db).await.unwrap(),
+            0,
+            "panels rolled back"
+        );
+        assert_eq!(
+            guild_settings::Entity::find().count(&db).await.unwrap(),
+            0,
+            "settings rolled back"
+        );
     }
 
     #[tokio::test]
@@ -1438,8 +1640,11 @@ mod tests {
         let (_db, report) = import_fixture().await;
 
         assert_eq!(report.score_mismatches.len(), 2);
-        let by_user: HashMap<i64, &super::report::ScoreMismatch> =
-            report.score_mismatches.iter().map(|m| (m.user_id, m)).collect();
+        let by_user: HashMap<i64, &super::report::ScoreMismatch> = report
+            .score_mismatches
+            .iter()
+            .map(|m| (m.user_id, m))
+            .collect();
 
         // User 500: stored 28.5 == raw sum (10+10+8.5) but != rounded sum 29.
         let rounding = by_user.get(&500).expect("user 500 mismatch");
@@ -1462,9 +1667,14 @@ mod tests {
             r#"{"commands":{"total":10,"award":7},"trophies":3,"trophiesAwarded":5}"#,
         )
         .expect("parse bot fixture");
-        let data = LegacyData { bot, guilds: serde_json::from_str("{}").expect("empty guilds") };
+        let data = LegacyData {
+            bot,
+            guilds: serde_json::from_str("{}").expect("empty guilds"),
+        };
 
-        let report = import_data(&db, &data, &opts_no_images()).await.expect("import");
+        let report = import_data(&db, &data, &opts_no_images())
+            .await
+            .expect("import");
         assert_eq!(report.bot_stats_rows, 4);
 
         let rows: HashMap<String, i64> = bot_stats::Entity::find()
@@ -1485,7 +1695,7 @@ mod tests {
         "trophies": {
           "current": 4,
           "1": {"name": "HasFile", "value": 1, "creator": "1", "created": 1, "signed": false,
-                "details": "d", "image": "400_1.png"},
+                "details": "d", "image": "400_1.png?ex=abc"},
           "2": {"name": "MissingFile", "value": 1, "creator": "1", "created": 1, "signed": false,
                 "details": "d", "image": "400_2.png"},
           "3": {"name": "Remote", "value": 1, "creator": "1", "created": 1, "signed": false,
@@ -1496,7 +1706,8 @@ mod tests {
     }"#;
 
     fn temp_images_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("trophy-import-test-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("trophy-import-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp images dir");
         dir
@@ -1505,27 +1716,41 @@ mod tests {
     #[tokio::test]
     async fn images_local_kept_missing_nulled_urls_expired_orphans_listed() {
         let dir = temp_images_dir("images");
-        std::fs::write(dir.join("400_1.png"), b"png").expect("write referenced file");
+        std::fs::write(dir.join("400_1.png?ex=abc"), b"png").expect("write referenced file");
         std::fs::write(dir.join("orphan.png"), b"png").expect("write orphan file");
 
         let db = fresh_db().await;
         let data = legacy_from_json(IMAGE_FIXTURE);
         let opts = ImportOptions {
             images_dir: dir.clone(),
+            target_images_dir: dir.clone(),
             http_timeout: Duration::from_secs(1),
             ..Default::default()
         };
-        let report = import_data(&db, &data, &opts).await.expect("import never fails on images");
+        let report = import_data(&db, &data, &opts)
+            .await
+            .expect("import never fails on images");
 
-        assert_eq!(trophy(&db, 400, "1").await.image.as_deref(), Some("400_1.png"));
-        assert_eq!(trophy(&db, 400, "2").await.image, None, "missing file → NULL");
+        let imported = trophy(&db, 400, "1").await.image.unwrap();
+        assert!(imported.starts_with("400/") && imported.ends_with(".png"));
+        assert_eq!(std::fs::read(dir.join(&imported)).unwrap(), b"png");
+        assert_eq!(
+            trophy(&db, 400, "2").await.image,
+            None,
+            "missing file → NULL"
+        );
         assert_eq!(trophy(&db, 400, "3").await.image, None, "dead URL → NULL");
 
         assert_eq!(report.local_images_kept, 1);
         assert_eq!(report.missing_image_files.len(), 1);
         assert_eq!(report.missing_image_files[0].filename, "400_2.png");
         assert_eq!(report.expired_image_urls.len(), 1);
-        assert!(report.expired_image_urls[0].url.starts_with("http://127.0.0.1:9/"));
+        assert!(
+            report.expired_image_urls[0]
+                .url
+                .starts_with("http://127.0.0.1:9/")
+        );
+        assert!(!report.expired_image_urls[0].reason.is_empty());
         assert!(report.downloaded_images.is_empty());
         assert_eq!(report.url_images(), 1);
         assert_eq!(report.orphan_disk_files, vec!["orphan.png".to_string()]);
@@ -1556,7 +1781,9 @@ mod tests {
     /// download is reported.
     #[tokio::test]
     async fn url_images_downloaded_saved_and_reported() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind local server");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local server");
         let port = listener.local_addr().expect("local addr").port();
         tokio::spawn(serve_images(listener, b"GIFDATA"));
 
@@ -1576,14 +1803,18 @@ mod tests {
         let db = fresh_db().await;
         let opts = ImportOptions {
             images_dir: dir.clone(),
+            target_images_dir: dir.clone(),
             http_timeout: Duration::from_secs(5),
             ..Default::default()
         };
-        let report = import_data(&db, &legacy_from_json(&fixture), &opts).await.expect("import");
+        let report = import_data(&db, &legacy_from_json(&fixture), &opts)
+            .await
+            .expect("import");
 
-        assert_eq!(trophy(&db, 400, "1").await.image.as_deref(), Some("400_1.gif"));
+        let imported = trophy(&db, 400, "1").await.image.unwrap();
+        assert!(imported.starts_with("400/") && imported.ends_with(".gif"));
         assert_eq!(
-            std::fs::read(dir.join("400_1.gif")).expect("downloaded file exists"),
+            std::fs::read(dir.join(&imported)).expect("downloaded file exists"),
             b"GIFDATA",
             "downloaded bytes written to the images dir"
         );
@@ -1591,8 +1822,12 @@ mod tests {
         assert_eq!(report.downloaded_images.len(), 1);
         let downloaded = &report.downloaded_images[0];
         assert_eq!(
-            (downloaded.guild_id, downloaded.legacy_id.as_str(), downloaded.filename.as_str()),
-            (400, "1", "400_1.gif")
+            (
+                downloaded.guild_id,
+                downloaded.legacy_id.as_str(),
+                downloaded.filename.as_str()
+            ),
+            (400, "1", imported.as_str())
         );
         assert!(downloaded.url.starts_with("http://127.0.0.1:"));
         assert!(report.expired_image_urls.is_empty());
@@ -1634,35 +1869,49 @@ mod tests {
             assert!(json.get(key).is_some(), "report JSON must contain `{key}`");
         }
 
-        // Summary compares measured vs the production-expected counts.
+        // Summary reports this fixture's measured counts.
         let rows = report.summary_rows();
-        let row = |name: &str| -> (u64, u64) {
-            let (_, measured, expected) =
-                rows.iter().find(|(n, _, _)| *n == name).unwrap_or_else(|| panic!("`{name}` row"));
-            (*measured, *expected)
+        let row = |name: &str| -> u64 {
+            let (_, measured) = rows
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("`{name}` row"));
+            *measured
         };
-        assert_eq!(row("guilds"), (2, 2_488));
+        assert_eq!(row("guilds"), 2);
 
-        // Every spec-stated production count is machine-checked in the summary
-        // (migration-import.md), not just present as a raw JSON field:
-        // 43 incomplete trophies (Phase 3), 1,284 empty-award users (Phase 4),
-        // 162 guilds with non-empty settings (Phase 5), 2,693 − 200 = 2,493 local
-        // images kept and 278 orphan disk files (Phase 6).
+        // Each import phase is represented in the summary.
         assert_eq!(
             row("defaulted_trophies"),
-            (1, 43),
+            1,
             "only fixture trophy 100/2 misses CORE fields (creator/created/signed); 100/3 misses \
              only description+emoji, which never count toward the spec's 43 incomplete trophies"
         );
         assert_eq!(
             row("defaulted_details"),
-            (1, 360),
+            1,
             "fixture trophy 100/2 also misses `details` (expected legacy shape, tracked separately)"
         );
-        assert_eq!(row("empty_award_users"), (1, 1_284), "fixture user 501 has an empty array");
-        assert_eq!(row("settings_rows"), (1, 162), "guild 100 only; empty settings get no row");
-        assert_eq!(row("local_images_kept"), (0, 2_493), "no images dir in this fixture");
-        assert_eq!(row("orphan_disk_files"), (0, 278), "no images dir in this fixture");
+        assert_eq!(
+            row("empty_award_users"),
+            1,
+            "fixture user 501 has an empty array"
+        );
+        assert_eq!(
+            row("settings_rows"),
+            1,
+            "guild 100 only; empty settings get no row"
+        );
+        assert_eq!(
+            row("local_images_kept"),
+            0,
+            "no images dir in this fixture"
+        );
+        assert_eq!(
+            row("orphan_disk_files"),
+            0,
+            "no images dir in this fixture"
+        );
     }
 
     /// The spec's expected 43 counts incomplete TROPHIES (distinct per guild,
@@ -1688,11 +1937,17 @@ mod tests {
             });
         }
 
-        assert_eq!(report.defaulted_trophies(), 2, "100/2 and 300/2 miss core fields; 100/7 not");
+        assert_eq!(
+            report.defaulted_trophies(),
+            2,
+            "100/2 and 300/2 miss core fields; 100/7 not"
+        );
         assert_eq!(report.defaulted_details(), 1, "only 100/7 misses details");
         let rows = report.summary_rows();
-        let (_, measured, expected) =
-            rows.iter().find(|(n, _, _)| *n == "defaulted_trophies").expect("defaulted_trophies row");
-        assert_eq!((*measured, *expected), (2, 43));
+        let (_, measured) = rows
+            .iter()
+            .find(|(n, _)| *n == "defaulted_trophies")
+            .expect("defaulted_trophies row");
+        assert_eq!(*measured, 2);
     }
 }

@@ -1,0 +1,9 @@
+activity-startup = Starting up!
+activity-awards = { $count } awarded trophies!
+activity-trophies = { $count } trophies created!
+activity-commands = { $count } commands ran!
+activity-servers = Serving { $count } servers!
+activity-users = Helping { $count } users!
+activity-uptime = Running seamlessly { $uptime }
+activity-invite = Invite me with '/invite'
+activity-champion = We are the champion

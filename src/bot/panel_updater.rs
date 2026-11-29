@@ -13,10 +13,9 @@
 //!   paces through hundreds of panels.
 //! - F31: [`save_panel`] is only called by `/panel create` AFTER the panel
 //!   message was successfully sent — no record ever points at a stub.
-//! - F32: any refresh (debounced or sweep) that hits a **404** (unknown
-//!   channel/message) deletes the record ([`settle_refresh`]) — day one the
-//!   import brings 461 rows, many pointing at long-dead messages, and the
-//!   first sweep clears them out. The delete is keyed on the exact message
+//! - F32: a refresh deletes a record only after Discord confirms the channel
+//!   is accessible and its message is gone. Ambiguous 404s are kept for retry.
+//!   The delete is keyed on the exact message
 //!   that 404'd, so a record concurrently replaced by `/panel create`
 //!   survives instead of being destroyed by a stale sweep snapshot.
 //!
@@ -271,7 +270,7 @@ pub(crate) enum PanelFate {
     NoPanel,
     /// Message edited; `updated_at` bumped.
     Updated,
-    /// The target channel/message is gone (404) — record removed (F32).
+    /// An accessible channel has no such message — record removed (F32).
     RemovedDead,
     /// The target was gone (404) but the record no longer points at it —
     /// `/panel create` replaced the panel while this refresh was in flight.
@@ -284,26 +283,35 @@ pub(crate) enum PanelFate {
 /// How an edit attempt failed, already classified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditFailure {
-    /// Discord answered 404: the channel or message no longer exists.
+    /// Discord confirmed the message is absent in an accessible channel.
     DeadTarget,
-    /// Anything else — assumed recoverable, never destroys the record.
+    /// Anything else — uncertain or recoverable, never destroys the record.
     Transient,
 }
 
-/// Only a definitive "does not exist" makes a target dead. 403 and friends
-/// stay transient: permissions can be fixed, so the record must survive.
-pub(crate) fn dead_status(status: serenity::StatusCode) -> bool {
-    status == serenity::StatusCode::NOT_FOUND
+/// Discord's "Unknown Message" code. HTTP status alone cannot distinguish a
+/// deleted message from a channel that the bot cannot currently inspect.
+fn unknown_message(error: &serenity::Error) -> bool {
+    matches!(error,
+        serenity::Error::Http(serenity::HttpError::UnsuccessfulRequest(response))
+            if response.status_code == serenity::StatusCode::NOT_FOUND
+                && response.error.code == 10008
+    )
 }
 
-/// Classifies a serenity error for [`settle_refresh`].
-pub(crate) fn classify_error(error: &serenity::Error) -> EditFailure {
-    match error {
-        serenity::Error::Http(serenity::HttpError::UnsuccessfulRequest(response))
-            if dead_status(response.status_code) =>
-        {
-            EditFailure::DeadTarget
-        }
+/// Only remove a panel after Discord lets us read its channel and confirms
+/// that its message is absent. An inaccessible channel remains ambiguous.
+async fn classify_error(
+    error: &serenity::Error,
+    http: &serenity::Http,
+    channel: serenity::ChannelId,
+    message: serenity::MessageId,
+) -> EditFailure {
+    if !unknown_message(error) || http.get_channel(channel).await.is_err() {
+        return EditFailure::Transient;
+    }
+    match http.get_message(channel, message).await {
+        Err(ref error) if unknown_message(error) => EditFailure::DeadTarget,
         _ => EditFailure::Transient,
     }
 }
@@ -426,7 +434,13 @@ pub(crate) async fn refresh_panel(
     let outcome = match edit {
         Ok(_) => Ok(()),
         Err(error) => {
-            let failure = classify_error(&error);
+            let failure = classify_error(
+                &error,
+                cache_http.http(),
+                serenity::ChannelId::new(channel),
+                serenity::MessageId::new(message),
+            )
+            .await;
             log::warn!(
                 "Panel edit failed (guild={}, channel={channel}, message={message}, {failure:?}): {error}",
                 panel.guild_id
@@ -681,27 +695,6 @@ mod tests {
         queue.take_one_due(start + Duration::from_secs(6));
         queue.signal(1, start + Duration::from_secs(6));
         assert_eq!(queue.next_deadline(), Some(start + Duration::from_secs(11)));
-    }
-
-    // --- error classification (F32) ---
-
-    #[test]
-    fn only_404_counts_as_a_dead_target() {
-        assert!(dead_status(serenity::StatusCode::NOT_FOUND));
-        for status in [
-            serenity::StatusCode::FORBIDDEN,
-            serenity::StatusCode::TOO_MANY_REQUESTS,
-            serenity::StatusCode::INTERNAL_SERVER_ERROR,
-            serenity::StatusCode::BAD_GATEWAY,
-        ] {
-            assert!(!dead_status(status), "{status} must be treated as transient");
-        }
-    }
-
-    #[test]
-    fn non_http_errors_classify_as_transient() {
-        let error = serenity::Error::Other("gateway hiccup");
-        assert_eq!(classify_error(&error), EditFailure::Transient);
     }
 
     // --- persistence (sqlite::memory:) ---

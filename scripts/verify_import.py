@@ -1,28 +1,61 @@
 #!/usr/bin/env python3
-"""Deep verification: rdb.sqlite (imported) vs guilds_db.json (source).
-Checks CONTENT invariants, not just the report's counters."""
-import json, math, sqlite3, os, sys, collections
+"""Compare a normalized SQLite import with the legacy quick.db snapshot.
 
-ROOT = "/Users/jesus/Repos/trophy-bot"
+Read-only verification of content invariants, beyond report counters.
+"""
+import argparse
+import collections
+import json
+import math
+import sqlite3
+import sys
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--legacy-db", type=Path, default=Path("json.sqlite"), help="Legacy quick.db SQLite file")
+parser.add_argument("--target-db", type=Path, required=True, help="Imported SQLite database to verify")
+parser.add_argument("--images-dir", type=Path, default=Path("images"), help="Legacy image directory used for import")
+parser.add_argument("--target-images-dir", type=Path, default=Path("images"), help="Imported image directory (IMAGES_DIR)")
+parser.add_argument("--report", type=Path, default=Path("import-report.json"), help="Import report JSON")
+args = parser.parse_args()
+
+def open_sqlite(path):
+    try:
+        resolved = path.expanduser().resolve(strict=True)
+    except FileNotFoundError:
+        parser.error(f"SQLite file does not exist: {path}")
+    if not resolved.is_file():
+        parser.error(f"not a SQLite file: {path}")
+    return sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)
+
+if not args.images_dir.is_dir():
+    parser.error(f"images directory does not exist: {args.images_dir}")
+
+legacy = open_sqlite(args.legacy_db)
+db = open_sqlite(args.target_db)
+db.row_factory = sqlite3.Row
+
+def legacy_document(table):
+    row = legacy.execute(f"SELECT json FROM {table} WHERE ID = ?", ("data",)).fetchone()
+    if row is None:
+        parser.error(f"legacy SQLite is missing {table}.data")
+    return json.loads(row[0])
+
 problems = []
 
 def check(cond, msg):
     if not cond:
         problems.append(msg)
 
-with open(f"{ROOT}/guilds_db.json") as f:
-    src = json.load(f)
+src = legacy_document("guilds")
 valid = {int(gid): g for gid, g in src.items() if isinstance(g, dict)}
 
 def rha(v):
     return int(math.floor(v + 0.5)) if v >= 0 else int(math.ceil(v - 0.5))
 
 def norm(s):
-    n = "".join(c for c in s.lower() if c.isalnum())
-    return n if n else s.strip().lower()
-
-db = sqlite3.connect(f"file:{ROOT}/rdb.sqlite?mode=ro", uri=True)
-db.row_factory = sqlite3.Row
+    n = "".join(c.lower() for c in s if c.isalnum())
+    return n if n else s.lower()
 
 # --- 1. Guild set equality ---
 db_guilds = {r[0] for r in db.execute("SELECT id FROM guilds")}
@@ -36,12 +69,21 @@ for r in db.execute("SELECT id, is_safe FROM guilds"):
         break
 
 # --- 2. Trophies: per-guild counts + full field comparison ---
-report = json.load(open(f"{ROOT}/import-report.json"))
+with args.report.open() as report_file:
+    report = json.load(report_file)
 renames = {(int(r["guild_id"]), r["legacy_id"]): r["new_name"] for r in report.get("renamed_trophies", [])}
 
 db_trophies = {}
 for r in db.execute("SELECT guild_id, legacy_id, name, normalized_name, value, description, emoji, details, signed, creator_user_id, dedication_user_id, dedication_text, image, created_at FROM trophies"):
     db_trophies[(r[0], r[1])] = r
+
+for row in db_trophies.values():
+    image = row["image"]
+    if image is None:
+        continue
+    parts = Path(image).parts
+    if len(parts) != 2 or parts[0] != str(row["guild_id"]) or "?" in image or "#" in image or not (args.target_images_dir / image).is_file():
+        problems.append(f"invalid or missing imported image: guild={row['guild_id']} legacy_id={row['legacy_id']} image={image!r}")
 
 src_trophy_count = 0
 mismatch_fields = collections.Counter()
@@ -90,8 +132,10 @@ for gid, g in valid.items():
         elif img.startswith("https://"):
             pass  # downloaded-or-NULL, checked via report
         else:
-            exists = os.path.exists(f"{ROOT}/images/{img}")
-            if exists and row["image"] != img:
+            exists = (args.images_dir / img).is_file()
+            imported = row["image"]
+            valid_path = imported is not None and imported.startswith(f"{gid}/") and "?" not in imported and "#" not in imported and len(Path(imported).parts) == 2 and (args.target_images_dir / imported).is_file()
+            if exists and not valid_path:
                 mismatch_fields["image_kept"] += 1
             if not exists and row["image"] is not None:
                 mismatch_fields["image_missing_not_null"] += 1
@@ -100,7 +144,7 @@ for f, c in mismatch_fields.items():
     problems.append(f"trophy field mismatches: {f} x{c}")
 
 db_count = db.execute("SELECT COUNT(*) FROM trophies").fetchone()[0]
-check(db_count == src_trophy_count == 10853, f"trophy counts db={db_count} src={src_trophy_count}")
+check(db_count == src_trophy_count, f"trophy counts db={db_count} src={src_trophy_count}")
 
 # --- 3. Normalized-name uniqueness per guild ---
 dup = db.execute("SELECT guild_id, normalized_name, COUNT(*) c FROM trophies GROUP BY 1,2 HAVING c>1 LIMIT 5").fetchall()
@@ -111,7 +155,6 @@ db_awards = collections.Counter()
 for r in db.execute("SELECT guild_id, user_id, COUNT(*) FROM user_trophies GROUP BY 1,2"):
     db_awards[(r[0], r[1])] = r[2]
 
-legacy_ids_by_uuid = {}  # trophy value lookup via join instead
 db_scores = {(r[0], r[1]): r[2] for r in db.execute(
     "SELECT ut.guild_id, ut.user_id, COALESCE(SUM(t.value),0) FROM user_trophies ut JOIN trophies t ON t.id=ut.trophy_id GROUP BY 1,2")}
 
@@ -130,7 +173,7 @@ for gid, g in valid.items():
             score_diff += 1
 check(score_diff == 0, f"score mismatches vs rounded source: {score_diff}")
 db_award_total = db.execute("SELECT COUNT(*) FROM user_trophies").fetchone()[0]
-check(db_award_total == src_awards == 60554, f"award totals db={db_award_total} src={src_awards}")
+check(db_award_total == src_awards, f"award totals db={db_award_total} src={src_awards}")
 
 # awarded_by all NULL, FK integrity
 nb = db.execute("SELECT COUNT(*) FROM user_trophies WHERE awarded_by IS NOT NULL").fetchone()[0]
@@ -174,7 +217,7 @@ for gid, g in valid.items():
             problems.append(f"guild {gid} has settings row but empty source settings")
 
 # --- 8. bot_stats ---
-bot = json.load(open(f"{ROOT}/bot_db.json"))
+bot = legacy_document("bot")
 stats = {r[0]: r[1] for r in db.execute("SELECT name, total FROM bot_stats")}
 for k, v in bot["commands"].items():
     if stats.get(k) != v:

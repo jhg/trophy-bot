@@ -1,41 +1,36 @@
+use crate::cli::Cli;
+use anyhow::Context as _;
 use clap::Subcommand;
 use sea_orm::{ConnectOptions, Database};
 use sea_orm_migration::prelude::*;
-use crate::cli::Cli;
 
 mod m20260708_000001_initial_schema;
-
 
 pub struct Migrator;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![
-            Box::new(m20260708_000001_initial_schema::Migration)
-        ]
+        vec![Box::new(m20260708_000001_initial_schema::Migration)]
     }
 }
 
 pub async fn cli(cli: Cli) -> anyhow::Result<()> {
     let url = cli.database_url;
 
-    // Migration progress logs at info level; without this a plain
-    // `trophy-bot status` would print nothing (cli sets Warn when not in debug).
-    if !cli.debug {
-        log::set_max_level(log::LevelFilter::Info);
-    }
-
-    let connect_options = ConnectOptions::new(url)
-        .sqlx_logging(cli.debug)
-        .to_owned();
+    let connect_options = ConnectOptions::new(url).sqlx_logging(cli.debug).to_owned();
 
     let db = Database::connect(connect_options)
         .await
-        .expect("Fail to acquire database connection");
+        .context("connect database")?;
 
-    if let Some(MigrateSubcommands::Import { legacy_db }) = &cli.command {
-        return crate::import::run(&db, legacy_db).await;
+    if let Some(MigrateSubcommands::Import {
+        legacy_db,
+        images_dir,
+        report,
+    }) = &cli.command
+    {
+        return crate::import::run(&db, legacy_db, images_dir, report).await;
     }
 
     run_schema_command(&db, cli.command).await
@@ -58,6 +53,9 @@ async fn run_schema_command(
         Some(MigrateSubcommands::Down { num }) => Migrator::down(db, Some(num)).await,
         Some(MigrateSubcommands::Import { .. }) => unreachable!("handled by cli()"),
         Some(MigrateSubcommands::Smoke) => unreachable!("routed to crate::smoke in main"),
+        Some(MigrateSubcommands::Backup { .. } | MigrateSubcommands::Restore { .. }) => {
+            unreachable!("routed to crate::backup in main")
+        }
         None => Migrator::up(db, None).await,
     };
 
@@ -70,6 +68,26 @@ async fn run_schema_command(
 
 #[derive(Subcommand, PartialEq, Eq, Debug)]
 pub enum MigrateSubcommands {
+    #[command(about = "Create a portable full backup (database, referenced images, .env)")]
+    Backup {
+        #[arg(help = "Output .tar.zst path")]
+        output: String,
+    },
+    #[command(about = "Restore a portable full backup")]
+    Restore {
+        #[arg(help = "Input .tar.zst path")]
+        archive: String,
+        #[arg(long, help = "Clear existing database data and images first")]
+        replace: bool,
+        #[arg(
+            long,
+            conflicts_with = "use_backup_database_url",
+            help = "Keep the current .env unchanged"
+        )]
+        keep_env: bool,
+        #[arg(long, help = "Use DATABASE_URL from the archived .env")]
+        use_backup_database_url: bool,
+    },
     #[command(
         about = "Drop all tables from the database, then reapply all migrations",
         display_order = 30
@@ -100,6 +118,18 @@ pub enum MigrateSubcommands {
             help = "Path to the legacy quick.db SQLite file"
         )]
         legacy_db: String,
+        #[arg(
+            long,
+            default_value = "./images",
+            help = "Directory containing legacy images; the running bot must use these files afterward"
+        )]
+        images_dir: String,
+        #[arg(
+            long,
+            default_value = "./import-report.json",
+            help = "Path for the JSON import report"
+        )]
+        report: String,
     },
     #[command(
         about = "Run the end-to-end smoke flow against the test guild on a disposable smoke.sqlite",
@@ -128,17 +158,18 @@ mod tests {
     //! CHECK constraints, FK `ON DELETE CASCADE`, and `down()` rollback.
 
     use sea_orm::{
-        ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, EntityTrait,
-        NotSet, Set,
+        ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection,
+        EntityTrait, NotSet, Set,
     };
     use sea_orm_migration::MigratorTrait;
     use uuid::Uuid;
 
     use crate::domain::test_support::{fresh_db, now};
     use crate::entities::{
-        bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies, user_trophies,
+        bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies,
+        user_trophies,
     };
-    use crate::migrations::{run_schema_command, MigrateSubcommands, Migrator};
+    use crate::migrations::{MigrateSubcommands, Migrator, run_schema_command};
 
     async fn insert_guild(db: &DatabaseConnection, id: i64) -> guilds::Model {
         guilds::ActiveModel {
@@ -152,7 +183,11 @@ mod tests {
         .expect("insert guild")
     }
 
-    fn trophy_active_model(guild_id: i64, name: &str, normalized_name: &str) -> trophies::ActiveModel {
+    fn trophy_active_model(
+        guild_id: i64,
+        name: &str,
+        normalized_name: &str,
+    ) -> trophies::ActiveModel {
         trophies::ActiveModel {
             id: Set(Uuid::now_v7()),
             guild_id: Set(guild_id),
@@ -323,9 +358,10 @@ mod tests {
             .expect("first trophy inserts");
 
         // Same normalized name, same guild → rejected by UNIQUE(guild_id, normalized_name).
-        let duplicate = trophy_active_model(guild_a.id, "do you smell barbecue", "doyousmellbarbecue")
-            .insert(&db)
-            .await;
+        let duplicate =
+            trophy_active_model(guild_a.id, "do you smell barbecue", "doyousmellbarbecue")
+                .insert(&db)
+                .await;
         assert!(
             duplicate.is_err(),
             "duplicate normalized name within a guild must be rejected"
@@ -338,7 +374,11 @@ mod tests {
             .expect("same name in another guild is allowed");
     }
 
-    fn award_active_model(guild_id: i64, user_id: i64, trophy_id: Uuid) -> user_trophies::ActiveModel {
+    fn award_active_model(
+        guild_id: i64,
+        user_id: i64,
+        trophy_id: Uuid,
+    ) -> user_trophies::ActiveModel {
         user_trophies::ActiveModel {
             id: Set(Uuid::now_v7()),
             guild_id: Set(guild_id),
@@ -453,13 +493,17 @@ mod tests {
 
         // One out-of-range probe per column (max + 1); each must be rejected.
         let out_of_range: [(&str, SettingsMutation); 6] = [
-            ("dedication_display = 3", |m| m.dedication_display = Set(Some(3))),
+            ("dedication_display = 3", |m| {
+                m.dedication_display = Set(Some(3))
+            }),
             ("stack_roles = 2", |m| m.stack_roles = Set(Some(2))),
             ("hide_unused_trophies = 2", |m| {
                 m.hide_unused_trophies = Set(Some(2))
             }),
             ("hide_quit_users = 2", |m| m.hide_quit_users = Set(Some(2))),
-            ("leaderboard_format = 4", |m| m.leaderboard_format = Set(Some(4))),
+            ("leaderboard_format = 4", |m| {
+                m.leaderboard_format = Set(Some(4))
+            }),
             ("dedication_display = -1", |m| {
                 m.dedication_display = Set(Some(-1))
             }),
@@ -545,38 +589,50 @@ mod tests {
             .await
             .expect("delete guild");
 
-        assert!(trophies::Entity::find_by_id(trophy.id)
-            .one(&db)
-            .await
-            .expect("query trophies")
-            .is_none());
-        assert!(user_trophies::Entity::find()
-            .all(&db)
-            .await
-            .expect("query awards")
-            .is_empty());
-        assert!(guild_settings::Entity::find_by_id(guild.id)
-            .one(&db)
-            .await
-            .expect("query settings")
-            .is_none());
-        assert!(role_rewards::Entity::find()
-            .all(&db)
-            .await
-            .expect("query rewards")
-            .is_empty());
-        assert!(leaderboard_panels::Entity::find_by_id(guild.id)
-            .one(&db)
-            .await
-            .expect("query panels")
-            .is_none());
+        assert!(
+            trophies::Entity::find_by_id(trophy.id)
+                .one(&db)
+                .await
+                .expect("query trophies")
+                .is_none()
+        );
+        assert!(
+            user_trophies::Entity::find()
+                .all(&db)
+                .await
+                .expect("query awards")
+                .is_empty()
+        );
+        assert!(
+            guild_settings::Entity::find_by_id(guild.id)
+                .one(&db)
+                .await
+                .expect("query settings")
+                .is_none()
+        );
+        assert!(
+            role_rewards::Entity::find()
+                .all(&db)
+                .await
+                .expect("query rewards")
+                .is_empty()
+        );
+        assert!(
+            leaderboard_panels::Entity::find_by_id(guild.id)
+                .one(&db)
+                .await
+                .expect("query panels")
+                .is_none()
+        );
 
         // Unrelated guild's data is untouched.
-        assert!(trophies::Entity::find_by_id(survivor_trophy.id)
-            .one(&db)
-            .await
-            .expect("query survivor trophy")
-            .is_some());
+        assert!(
+            trophies::Entity::find_by_id(survivor_trophy.id)
+                .one(&db)
+                .await
+                .expect("query survivor trophy")
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -614,11 +670,13 @@ mod tests {
         assert_eq!(remaining[0].id, kept_award.id);
 
         // Guild itself is untouched.
-        assert!(guilds::Entity::find_by_id(guild.id)
-            .one(&db)
-            .await
-            .expect("query guild")
-            .is_some());
+        assert!(
+            guilds::Entity::find_by_id(guild.id)
+                .one(&db)
+                .await
+                .expect("query guild")
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -627,7 +685,9 @@ mod tests {
         insert_guild(&db, 1).await;
 
         // Roll everything back: schema must be gone.
-        Migrator::down(&db, None).await.expect("rollback migrations");
+        Migrator::down(&db, None)
+            .await
+            .expect("rollback migrations");
         let applied = Migrator::get_applied_migrations(&db)
             .await
             .expect("read applied migrations");
@@ -639,11 +699,13 @@ mod tests {
 
         // Re-apply on the same connection (refresh path): schema comes back empty.
         Migrator::up(&db, None).await.expect("reapply migrations");
-        assert!(guilds::Entity::find()
-            .all(&db)
-            .await
-            .expect("guilds table exists again")
-            .is_empty());
+        assert!(
+            guilds::Entity::find()
+                .all(&db)
+                .await
+                .expect("guilds table exists again")
+                .is_empty()
+        );
         insert_guild(&db, 1).await;
     }
 
@@ -704,11 +766,13 @@ mod tests {
         }
 
         // The final bare invocation applied the schema.
-        assert!(guilds::Entity::find()
-            .all(&db)
-            .await
-            .expect("guilds table exists")
-            .is_empty());
+        assert!(
+            guilds::Entity::find()
+                .all(&db)
+                .await
+                .expect("guilds table exists")
+                .is_empty()
+        );
     }
 
     #[tokio::test]

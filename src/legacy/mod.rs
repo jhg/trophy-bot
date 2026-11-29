@@ -37,11 +37,16 @@ impl LegacyData {
             .await
             .with_context(|| format!("connecting to legacy quick.db at {url}"))?;
 
-        let bot_json = fetch_json(&db, "bot").await?;
-        let guilds_json = fetch_json(&db, "guilds").await?;
+        let data = Self::load_from_connection(&db).await;
         if let Err(err) = db.close().await {
             log::warn!("failed to close legacy quick.db connection: {err}");
         }
+        data
+    }
+
+    async fn load_from_connection(db: &DatabaseConnection) -> Result<Self> {
+        let bot_json = fetch_json(db, "bot").await?;
+        let guilds_json = fetch_json(db, "guilds").await?;
 
         let bot: LegacyBot =
             serde_json::from_str(&bot_json).context("parsing legacy `bot` document")?;
@@ -132,78 +137,58 @@ async fn fetch_json(db: &DatabaseConnection, table: &'static str) -> Result<Stri
 
 #[cfg(test)]
 mod tests {
-    //! Legacy loader tests. Fixture-based tests always run; tests marked
-    //! `#[ignore]` validate against the REAL production dumps (`bot_db.json`,
-    //! `guilds_db.json`, `json.sqlite`), which are git-excluded production data —
-    //! run them explicitly with `cargo test -- --ignored` on a machine holding
-    //! the snapshot (pre-cutover verification). Expected counts come from
-    //! `docs/specs/data-model-legacy.md`.
+    //! Self-contained legacy loader tests; production snapshot counts are checked
+    //! by the import verifier, not by `cargo test`.
 
     use super::*;
-    use std::collections::HashMap;
-    use std::path::PathBuf;
+    use sea_orm::{ConnectOptions, Database};
 
-    fn repo_file(name: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(name)
-    }
+    const BOT_FIXTURE: &str = r#"{"commands":{"total":7,"award":3},"trophies":2,"trophiesAwarded":4}"#;
+    const GUILDS_FIXTURE: &str = r#"{
+        "1": {
+            "imsafe": true,
+            "trophies": {
+                "current": 2,
+                "1": {"name":"Gold","value":8.5,"image":"1.png"},
+                "2": {"name":"Silver","value":2,"image":"https://cdn.discordapp.com/a.png"},
+                "3": {"name":"Bronze","value":1}
+            },
+            "users": {
+                "10": {"trophies":["1","2"],"trophyValue":10.5},
+                "11": {"trophies":[],"trophyValue":0}
+            },
+            "rewards": [{"role":"12","requirement":5}],
+            "panel": {"message":"21","channel":"22"}
+        },
+        "2": -1
+    }"#;
 
-    fn load_guilds_dump() -> HashMap<String, GuildEntry> {
-        let raw = std::fs::read_to_string(repo_file("guilds_db.json")).expect("read guilds_db.json");
-        serde_json::from_str(&raw).expect("parse guilds_db.json")
+    #[test]
+    fn bot_document_parses_counters() {
+        let bot: LegacyBot = serde_json::from_str(BOT_FIXTURE).unwrap();
+        assert_eq!(bot.commands.get("total"), Some(&7));
+        assert_eq!(bot.commands.get("award"), Some(&3));
+        assert_eq!(bot.trophies, 2);
+        assert_eq!(bot.trophies_awarded, 4);
     }
 
     #[test]
-    #[ignore = "requires the git-excluded production snapshot (bot_db.json)"]
-    fn bot_dump_parses_with_expected_counters() {
-        let raw = std::fs::read_to_string(repo_file("bot_db.json")).expect("read bot_db.json");
-        let bot: LegacyBot = serde_json::from_str(&raw).expect("parse bot_db.json");
-
-        assert_eq!(bot.commands.get("total"), Some(&104_913));
-        assert_eq!(bot.commands.get("award"), Some(&41_240));
-        assert_eq!(bot.trophies, 10_571);
-        assert_eq!(bot.trophies_awarded, 120_411);
+    fn guild_document_separates_tombstones_and_guilds() {
+        let guilds = parse_guilds(GUILDS_FIXTURE).unwrap();
+        assert_eq!(guilds.len(), 2);
+        assert!(guilds["2"].is_tombstone());
+        assert!(guilds["1"].as_guild().is_some());
     }
 
     #[test]
-    #[ignore = "requires the git-excluded production snapshot (guilds_db.json)"]
-    fn guilds_dump_root_entries_split_into_tombstones_and_guilds() {
-        let guilds = load_guilds_dump();
-
-        assert_eq!(guilds.len(), 2_493, "root guild keys");
-        let tombstones = guilds.values().filter(|e| e.is_tombstone()).count();
-        assert_eq!(tombstones, 5, "/forgetme tombstones");
-        let valid = guilds.values().filter_map(GuildEntry::as_guild).count();
-        assert_eq!(valid, 2_488, "valid guild objects");
-    }
-
-    #[test]
-    #[ignore = "requires the git-excluded production snapshot (guilds_db.json)"]
-    fn guilds_dump_trophy_award_and_config_counts_match_spec() {
-        let guilds = load_guilds_dump();
-        let valid: Vec<&LegacyGuild> = guilds.values().filter_map(GuildEntry::as_guild).collect();
-
-        let trophies: usize = valid.iter().map(|g| g.trophy_defs().count()).sum();
-        assert_eq!(trophies, 10_853, "trophies (skipping the 'current' counter)");
-
-        let awards: usize = valid
-            .iter()
-            .flat_map(|g| g.users.values())
-            .map(|u| u.trophies.len())
-            .sum();
-        assert_eq!(awards, 60_554, "total award elements");
-
-        let empty_users = valid
-            .iter()
-            .flat_map(|g| g.users.values())
-            .filter(|u| u.trophies.is_empty())
-            .count();
-        assert_eq!(empty_users, 1_284, "users with empty trophies arrays");
-
-        let panels = valid.iter().filter(|g| g.panel.is_some()).count();
-        assert_eq!(panels, 461, "guilds with a leaderboard panel");
-
-        let rewards: usize = valid.iter().map(|g| g.rewards.len()).sum();
-        assert_eq!(rewards, 287, "role reward entries");
+    fn guild_document_preserves_trophies_awards_and_config() {
+        let guilds = parse_guilds(GUILDS_FIXTURE).unwrap();
+        let guild = guilds["1"].as_guild().unwrap();
+        assert_eq!(guild.trophy_defs().count(), 3);
+        assert_eq!(guild.users["10"].trophies, ["1", "2"]);
+        assert!(guild.users["11"].trophies.is_empty());
+        assert_eq!(guild.rewards.len(), 1);
+        assert!(guild.panel.is_some());
     }
 
     #[test]
@@ -257,51 +242,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the git-excluded production snapshot (guilds_db.json)"]
-    fn guilds_dump_float_imsafe_and_image_shape_counts_match_spec() {
-        let guilds = load_guilds_dump();
-        let valid: Vec<&LegacyGuild> = guilds.values().filter_map(GuildEntry::as_guild).collect();
-
-        let float_trophies = valid
-            .iter()
-            .flat_map(|g| g.trophy_defs())
-            .filter(|(_, t)| t.value.fract() != 0.0)
-            .count();
-        assert_eq!(float_trophies, 44, "trophies with non-integer float values");
-
-        let guilds_with_float_trophies = valid
-            .iter()
-            .filter(|g| g.trophy_defs().any(|(_, t)| t.value.fract() != 0.0))
-            .count();
-        assert_eq!(guilds_with_float_trophies, 19, "guilds owning float-valued trophies");
-
-        let float_users = valid
-            .iter()
-            .flat_map(|g| g.users.values())
-            .filter(|u| u.trophy_value.fract() != 0.0)
-            .count();
-        assert_eq!(float_users, 60, "users with float trophyValue");
-
-        let imsafe_present = valid.iter().filter(|g| g.imsafe.is_some()).count();
-        assert_eq!(imsafe_present, 2_407, "guilds with an imsafe key");
-        assert!(
-            valid.iter().all(|g| g.imsafe != Some(false)),
-            "imsafe is always true when present"
-        );
-
-        let (mut null, mut local, mut cdn) = (0usize, 0usize, 0usize);
-        for (_, trophy) in valid.iter().flat_map(|g| g.trophy_defs()) {
-            match trophy.image.as_deref() {
-                None => null += 1,
-                Some(image) if image.starts_with("https://cdn.discordapp.com/") => cdn += 1,
-                Some(_) => local += 1,
-            }
-        }
-        assert_eq!(
-            (null, local, cdn),
-            (7_965, 2_693, 195),
-            "image shapes (null / local filename / CDN URL)"
-        );
+    fn guild_document_preserves_float_and_image_shapes() {
+        let guilds = parse_guilds(GUILDS_FIXTURE).unwrap();
+        let guild = guilds["1"].as_guild().unwrap();
+        assert_eq!(guild.imsafe, Some(true));
+        assert_eq!(guild.users["10"].trophy_value, 10.5);
+        let mut values: Vec<_> = guild.trophy_defs().map(|(_, t)| (t.value, t.image.as_deref())).collect();
+        values.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(values[0], (1.0, None));
+        assert_eq!(values[1], (2.0, Some("https://cdn.discordapp.com/a.png")));
+        assert_eq!(values[2], (8.5, Some("1.png")));
     }
 
     #[test]
@@ -373,22 +323,22 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the git-excluded production snapshot (json.sqlite)"]
-    async fn loads_from_sqlite_with_matching_counts() {
-        let path = repo_file("json.sqlite");
-        let data = LegacyData::load(path.to_str().expect("utf-8 path"))
-            .await
-            .expect("load json.sqlite");
-
-        assert_eq!(data.guilds.len(), 2_493, "root guild keys");
-        assert_eq!(data.tombstone_count(), 5);
-        assert_eq!(data.corrupt_count(), 0, "corrupt guild entries (0 expected in production)");
-        assert_eq!(data.guilds().count(), 2_488, "valid guilds");
-
-        let trophies: usize = data.guilds().map(|(_, g)| g.trophy_defs().count()).sum();
-        assert_eq!(trophies, 10_853);
-
-        assert_eq!(data.bot.commands.get("total"), Some(&104_913));
-        assert_eq!(data.bot_stats().get("trophiesAwarded"), Some(&120_411));
+    async fn loads_quick_db_documents_from_memory() {
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1).sqlx_logging(false);
+        let db = Database::connect(options).await.unwrap();
+        db.execute_unprepared("CREATE TABLE bot (ID TEXT PRIMARY KEY, json TEXT NOT NULL)").await.unwrap();
+        db.execute_unprepared("CREATE TABLE guilds (ID TEXT PRIMARY KEY, json TEXT NOT NULL)").await.unwrap();
+        for (table, json) in [("bot", BOT_FIXTURE), ("guilds", GUILDS_FIXTURE)] {
+            let sql = format!("INSERT INTO {table} (ID, json) VALUES ('data', '{json}')");
+            db.execute_unprepared(&sql).await.unwrap();
+        }
+        let data = LegacyData::load_from_connection(&db).await.unwrap();
+        assert_eq!(data.guilds.len(), 2);
+        assert_eq!(data.tombstone_count(), 1);
+        assert_eq!(data.guilds().count(), 1);
+        assert_eq!(data.guilds().next().unwrap().1.trophy_defs().count(), 3);
+        assert_eq!(data.bot.commands.get("total"), Some(&7));
+        assert_eq!(data.bot_stats().get("trophiesAwarded"), Some(&4));
     }
 }

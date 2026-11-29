@@ -1,7 +1,7 @@
 //! Phase 6 — trophy images (`docs/specs/migration-import.md`).
 //!
-//! Local filenames are kept as-is when the file exists under the images
-//! directory (missing files → NULL + report). CDN URLs are downloaded
+//! Local images are copied into a per-server directory with a new safe name
+//! (missing files → NULL + report). CDN URLs are downloaded
 //! best-effort with bounded concurrency; any failure (including running
 //! offline) marks the URL expired and stores NULL — image handling can never
 //! fail the import. Orphan disk files are listed for optional manual cleanup.
@@ -28,13 +28,39 @@ pub(super) async fn resolve(
     report: &mut ImportReport,
 ) {
     let mut jobs: Vec<DownloadJob> = Vec::new();
+    let referenced_sources: HashSet<String> = guilds
+        .iter()
+        .flat_map(|g| g.trophies.iter())
+        .filter_map(|t| match &t.image_source {
+            Some(ImageSource::Local(name)) => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
     for (gi, guild) in guilds.iter_mut().enumerate() {
         for (ti, trophy) in guild.trophies.iter_mut().enumerate() {
             match trophy.image_source.take() {
                 None => {}
                 Some(ImageSource::Local(filename)) => {
-                    if opts.images_dir.join(&filename).is_file() {
-                        trophy.image = Some(filename);
+                    let safe_source = !filename.contains('/')
+                        && !filename.contains('\\')
+                        && filename != "."
+                        && filename != "..";
+                    let source = opts.images_dir.join(&filename);
+                    let dest_name = format!(
+                        "{}/{}.{}",
+                        trophy.guild_id,
+                        trophy.id,
+                        url_extension(&filename)
+                    );
+                    let dest = opts.target_images_dir.join(&dest_name);
+                    let copied = safe_source
+                        && source.is_file()
+                        && dest
+                            .parent()
+                            .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+                        && std::fs::copy(&source, &dest).is_ok();
+                    if copied {
+                        trophy.image = Some(dest_name);
                         report.local_images_kept += 1;
                     } else {
                         report.missing_image_files.push(MissingImageFile {
@@ -46,17 +72,30 @@ pub(super) async fn resolve(
                 }
                 Some(ImageSource::Url(url)) => {
                     let filename =
-                        format!("{}_{}.{}", trophy.guild_id, trophy.legacy_id, url_extension(&url));
-                    jobs.push(DownloadJob { guild: gi, trophy: ti, url, filename });
+                        format!("{}/{}.{}", trophy.guild_id, trophy.id, url_extension(&url));
+                    jobs.push(DownloadJob {
+                        guild: gi,
+                        trophy: ti,
+                        url,
+                        filename,
+                    });
                 }
             }
         }
     }
 
-    let succeeded = download_all(&jobs, opts).await;
-    for (job, ok) in jobs.into_iter().zip(succeeded) {
+    scan_orphan_disk_files(&referenced_sources, &opts.images_dir, report);
+    let failures = download_all(&jobs, opts).await;
+    for (job, failure) in jobs.into_iter().zip(failures) {
         let trophy = &mut guilds[job.guild].trophies[job.trophy];
-        if ok {
+        if let Some(reason) = failure {
+            report.expired_image_urls.push(ExpiredImageUrl {
+                guild_id: trophy.guild_id,
+                legacy_id: trophy.legacy_id.clone(),
+                url: job.url,
+                reason,
+            });
+        } else {
             report.downloaded_images.push(DownloadedImage {
                 guild_id: trophy.guild_id,
                 legacy_id: trophy.legacy_id.clone(),
@@ -64,38 +103,38 @@ pub(super) async fn resolve(
                 filename: job.filename.clone(),
             });
             trophy.image = Some(job.filename);
-        } else {
-            report.expired_image_urls.push(ExpiredImageUrl {
-                guild_id: trophy.guild_id,
-                legacy_id: trophy.legacy_id.clone(),
-                url: job.url,
-            });
         }
     }
-
-    scan_orphan_disk_files(guilds, &opts.images_dir, report);
 }
 
-/// Best-effort concurrent downloads; returns per-job success flags aligned
-/// with `jobs`. Never returns an error: every failure is just `false`.
-async fn download_all(jobs: &[DownloadJob], opts: &ImportOptions) -> Vec<bool> {
-    let mut succeeded = vec![false; jobs.len()];
+/// Best-effort concurrent downloads; `None` means success, and `Some` holds
+/// the failure reason. Entries stay aligned with `jobs`.
+async fn download_all(jobs: &[DownloadJob], opts: &ImportOptions) -> Vec<Option<String>> {
+    let mut failures = vec![Some("download task did not complete".to_owned()); jobs.len()];
     if jobs.is_empty() {
-        return succeeded;
+        return failures;
     }
-    let client = match reqwest::Client::builder().timeout(opts.http_timeout).build() {
+    let client = match reqwest::Client::builder()
+        .timeout(opts.http_timeout)
+        .build()
+    {
         Ok(client) => client,
         Err(err) => {
-            log::warn!("HTTP client unavailable; marking all {} image URLs expired: {err}", jobs.len());
-            return succeeded;
+            log::warn!(
+                "HTTP client unavailable for {} image URLs: {err}",
+                jobs.len()
+            );
+            failures.fill(Some(err.to_string()));
+            return failures;
         }
     };
-    if let Err(err) = std::fs::create_dir_all(&opts.images_dir) {
+    if let Err(err) = std::fs::create_dir_all(&opts.target_images_dir) {
         log::warn!(
-            "cannot create images dir {}; marking all image URLs expired: {err}",
-            opts.images_dir.display()
+            "cannot create images dir {} for CDN downloads: {err}",
+            opts.target_images_dir.display()
         );
-        return succeeded;
+        failures.fill(Some(err.to_string()));
+        return failures;
     }
 
     log::info!("downloading {} CDN trophy images (best-effort)", jobs.len());
@@ -106,7 +145,7 @@ async fn download_all(jobs: &[DownloadJob], opts: &ImportOptions) -> Vec<bool> {
         while set.len() < concurrency && next < jobs.len() {
             let client = client.clone();
             let url = jobs[next].url.clone();
-            let dest = opts.images_dir.join(&jobs[next].filename);
+            let dest = opts.target_images_dir.join(&jobs[next].filename);
             let idx = next;
             set.spawn(async move { (idx, download_one(&client, &url, &dest).await) });
             next += 1;
@@ -115,27 +154,37 @@ async fn download_all(jobs: &[DownloadJob], opts: &ImportOptions) -> Vec<bool> {
             None => break,
             Some(Err(join_err)) => log::warn!("image download task failed: {join_err}"),
             Some(Ok((idx, Err(err)))) => {
-                log::debug!("image URL expired ({}): {err:#}", jobs[idx].url);
+                log::debug!("image URL unavailable ({}): {err:#}", jobs[idx].url);
+                failures[idx] = Some(err.to_string());
             }
-            Some(Ok((idx, Ok(())))) => succeeded[idx] = true,
+            Some(Ok((idx, Ok(())))) => failures[idx] = None,
         }
     }
-    succeeded
+    failures
 }
 
 async fn download_one(client: &reqwest::Client, url: &str, dest: &PathBuf) -> anyhow::Result<()> {
-    let bytes = client.get(url).send().await?.error_for_status()?.bytes().await?;
+    let bytes = client
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    std::fs::create_dir_all(
+        dest.parent()
+            .ok_or_else(|| anyhow::anyhow!("no image directory"))?,
+    )?;
     std::fs::write(dest, &bytes)?;
     Ok(())
 }
 
 /// Lists files under the images dir referenced by no imported trophy.
-fn scan_orphan_disk_files(guilds: &[PreparedGuild], images_dir: &Path, report: &mut ImportReport) {
-    let referenced: HashSet<&str> = guilds
-        .iter()
-        .flat_map(|g| g.trophies.iter())
-        .filter_map(|t| t.image.as_deref())
-        .collect();
+fn scan_orphan_disk_files(
+    referenced: &HashSet<String>,
+    images_dir: &Path,
+    report: &mut ImportReport,
+) {
     let Ok(entries) = std::fs::read_dir(images_dir) else {
         return; // No images dir at all: nothing to list.
     };
@@ -158,7 +207,9 @@ fn url_extension(url: &str) -> &str {
     let file = path.rsplit('/').next().unwrap_or("");
     match file.rsplit_once('.') {
         Some((_, ext))
-            if !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric()) =>
+            if !ext.is_empty()
+                && ext.len() <= 8
+                && ext.chars().all(|c| c.is_ascii_alphanumeric()) =>
         {
             ext
         }
@@ -172,10 +223,22 @@ mod tests {
 
     #[test]
     fn url_extension_strips_query_and_falls_back_to_png() {
-        assert_eq!(url_extension("https://cdn.discordapp.com/a/b/pic.gif?ex=1&is=2"), "gif");
-        assert_eq!(url_extension("https://cdn.discordapp.com/a/b/pic.PNG"), "PNG");
+        assert_eq!(
+            url_extension("https://cdn.discordapp.com/a/b/pic.gif?ex=1&is=2"),
+            "gif"
+        );
+        assert_eq!(
+            url_extension("https://cdn.discordapp.com/a/b/pic.PNG"),
+            "PNG"
+        );
         assert_eq!(url_extension("https://cdn.discordapp.com/a/b/noext"), "png");
-        assert_eq!(url_extension("https://cdn.discordapp.com/a/b/trailingdot."), "png");
-        assert_eq!(url_extension("https://cdn.discordapp.com/a/b/pic.webp#frag"), "webp");
+        assert_eq!(
+            url_extension("https://cdn.discordapp.com/a/b/trailingdot."),
+            "png"
+        );
+        assert_eq!(
+            url_extension("https://cdn.discordapp.com/a/b/pic.webp#frag"),
+            "webp"
+        );
     }
 }

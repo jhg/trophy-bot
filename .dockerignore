@@ -2,6 +2,7 @@ target/
 TrophyBot-Copy/
 docs/
 images/
+legacy-images/
 data/
 .git/
 .github/

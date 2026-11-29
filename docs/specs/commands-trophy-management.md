@@ -5,7 +5,7 @@ directly against the JavaScript source code (discord.js v14 + quick.db 7.1.3) on
 The only source of truth is the code in `commands/manage/*.js`, `globals.js` and
 `events/command.js`. Prior AI-generated docs (DISCORD_COMMANDS_DOCUMENTATION.md,
 CLAUDE.md) contain errors; discrepancies are called out per command. The superseded
-documents referenced in the discrepancy sections live in `docs/archive/`.
+documents mentioned in the discrepancy sections are no longer kept in this repository.
 
 ## Shared behavior (events/command.js, globals.js)
 
@@ -109,8 +109,8 @@ Discord default permission: Manage Guild (`"32"`, create.js:8). Legacy marker: `
 
 ### Rust target
 
-- Keep: field limits (32/128/64/32/300, ±999999), image constraints (png/jpg/jpeg/gif, 1 MB), dedication parsing as-is (mention/ID → user dedication, anything else → text dedication; there is no member prefix-search in the dedication flow to drop — that branch is dead here, see parseUser).
-- Change: validate **everything (including image) before** any DB write, inside one transaction. Trophy PK is UUIDv7, never shown to users; **name becomes UNIQUE per guild** — reject duplicates at create (migration renames legacy dupes to `"name legacyId"`). Value becomes an integer column. Drop the 150 cap (or raise via config). Store the image filename string as-is; keep files on disk. Store dedication as nullable `dedication_user_id` + nullable `dedication_text`.
+- Keep: field limits (32/128/64/32/300, ±999999), the 1 MB image limit, and dedication parsing as-is (mention/ID → user dedication, anything else → text dedication; there is no member prefix-search in the dedication flow to drop — that branch is dead here, see parseUser). Rust accepts PNG/JPEG/GIF plus WebP/AVIF using Discord's attachment content type and writes a fixed extension; Node's legacy extension list above remains historical behavior.
+- Change: validate **everything (including image) before** any DB write, inside one transaction. Trophy PK is UUIDv7, never shown to users; **name becomes UNIQUE per guild** — reject duplicates at create (migration renames legacy dupes to `"name legacyId"`). Value becomes an integer column. Drop the 150 cap (or raise via config). Store new images under `IMAGES_DIR/<server_id>/<uuid>.<ext>` and save the relative path in the DB. Store dedication as nullable `dedication_user_id` + nullable `dedication_text`.
 
 ---
 
@@ -396,4 +396,4 @@ None beyond trophy existence.
 - **Score**: always `SUM(trophies.value)` via JOIN over `user_trophies`; never store it. This retires the entire class of trophyValue-desync bugs (revoke pop bug, path-traversal orphan array entries, cleanse mismatches).
 - **Role rewards**: reimplement correctly (the Node version is dead code under v14) and recompute after award/revoke/clear inside/after the transaction.
 - **Awards**: one row per award with `awarded_by` and timestamps; migrated legacy awards get synthetic timestamps and `awarded_by` NULL.
-- **Images**: keep files on disk; DB stores the filename/URL string as-is; fix edit to store filenames consistently and enforce size/type from attachment metadata before download.
+- **Images**: store new files under `IMAGES_DIR/<server_id>/<uuid>.<ext>` and keep the relative path in the DB; fix edit to store paths consistently and enforce size/type from attachment metadata before download.

@@ -2,6 +2,7 @@ pub mod buttons;
 pub mod commands;
 pub mod images;
 pub mod panel_updater;
+pub mod profile_activity;
 pub mod render;
 pub mod resolver;
 pub mod reward_apply;
@@ -9,7 +10,7 @@ pub mod util;
 
 use anyhow::Result;
 use sea_orm::DatabaseConnection;
-use serenity::all::{ClientBuilder, Command, GuildId};
+use serenity::all::{Command, GuildId};
 use serenity::framework::Framework;
 use serenity::prelude::*;
 
@@ -24,6 +25,7 @@ pub struct Data {
     /// F29: handle used by score-changing commands (award/revoke/clear) to
     /// request a debounced refresh of the guild's leaderboard panel.
     pub panel_signal: panel_updater::PanelSignal,
+    activity_ready: tokio::sync::mpsc::UnboundedSender<serenity::all::Context>,
 }
 
 /// Unified command error type. Commands bubble errors up with `?`; the
@@ -40,6 +42,7 @@ pub struct Bot {
     /// Background leaderboard-panel updater (F29-F32), joined on shutdown
     /// per ADR 0009.
     panel_task: tokio::task::JoinHandle<()>,
+    activity_task: tokio::task::JoinHandle<()>,
     /// Flipped to `true` by `run` to stop the panel updater gracefully.
     panel_shutdown: tokio::sync::watch::Sender<bool>,
 }
@@ -55,11 +58,19 @@ impl Bot {
 
         let (panel_signal, panel_signals) = panel_updater::signal_channel();
         let (panel_shutdown, panel_shutdown_rx) = tokio::sync::watch::channel(false);
+        let (activity_ready, activity_events) = tokio::sync::mpsc::unbounded_channel();
 
-        let client = ClientBuilder::from(args)
+        let client = serenity::Client::builder(&args.token, serenity::all::GatewayIntents::GUILDS)
+            .activity(serenity::all::ActivityData::watching(
+                i18n::t(&i18n::resolve(None), "activity-startup"),
+            ))
             .application_id(id)
-            .framework(Self::framework(test_guild_id, db.clone(), panel_signal))
+            .framework(Self::framework(test_guild_id, db.clone(), panel_signal, activity_ready))
             .await?;
+
+        let activity_task = tokio::task::spawn(profile_activity::run(
+            db.clone(), activity_events, panel_shutdown_rx.clone(),
+        ));
 
         // Background panel updater (ADR 0009: stopped + joined by `run`).
         let panel_task = tokio::task::spawn(panel_updater::run(
@@ -80,6 +91,7 @@ impl Bot {
             shard_total: args.shard_total,
             test_guild_id,
             panel_task,
+            activity_task,
             panel_shutdown,
         })
     }
@@ -89,6 +101,7 @@ impl Bot {
         test_guild_id: Option<GuildId>,
         db: DatabaseConnection,
         panel_signal: panel_updater::PanelSignal,
+        activity_ready: tokio::sync::mpsc::UnboundedSender<serenity::all::Context>,
     ) -> impl Framework {
         poise::Framework::builder()
             .options(poise::FrameworkOptions {
@@ -100,7 +113,12 @@ impl Bot {
                 // (they are logged by `handle_framework_error` instead).
                 post_command: |ctx| Box::pin(record_command_run(ctx)),
                 event_handler: |ctx, event, framework, data| {
-                    Box::pin(buttons::handle_event(ctx, event, framework, data))
+                    Box::pin(async move {
+                        if matches!(event, serenity::all::FullEvent::Ready { .. }) {
+                            let _ = data.activity_ready.send(ctx.clone());
+                        }
+                        buttons::handle_event(ctx, event, framework, data).await
+                    })
                 },
                 ..Default::default()
             })
@@ -115,7 +133,7 @@ impl Bot {
                         Command::set_global_commands(&ctx.http, builders).await?;
                         log::info!("Sync commands globally");
                     }
-                    Ok(Data { db, panel_signal })
+                    Ok(Data { db, panel_signal, activity_ready })
                 })
             })
             .build()
@@ -130,6 +148,7 @@ impl Bot {
             shard_total,
             test_guild_id,
             panel_task,
+            activity_task,
             panel_shutdown,
         } = self;
 
@@ -183,6 +202,9 @@ impl Bot {
         shard_manager.shutdown_all().await;
         if let Err(join_error) = panel_task.await {
             log::error!("Panel updater task failed to join: {join_error}");
+        }
+        if let Err(join_error) = activity_task.await {
+            log::error!("Profile activity task failed to join: {join_error}");
         }
         let runner_result = match early_exit {
             Some(result) => result,

@@ -4,17 +4,44 @@
 //! 1. [`validate`] the attachment *metadata* (content-type + declared size)
 //!    before anything is downloaded or written;
 //! 2. [`download`] the attachment via reqwest and save it under
-//!    [`IMAGES_DIR`] as `{guild_id}_{trophy_uuid}.{ext}` (see [`filename`]);
+//!    [`IMAGES_DIR`] as `{guild_id}/{trophy_uuid}.{ext}` (see [`filename`]);
 //! 3. [`remove`] for best-effort cleanup when a later DB step fails.
 
+use std::path::PathBuf;
+#[cfg(test)]
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
 use uuid::Uuid;
 
-/// Directory where trophy images live (legacy `./images`, kept by the import).
+/// Default root for trophy images; override with `IMAGES_DIR`.
 pub const IMAGES_DIR: &str = "images";
+
+pub fn root() -> PathBuf {
+    std::env::var_os("IMAGES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(IMAGES_DIR))
+}
+
+/// Accept one server directory and one file, plus old flat references.
+pub fn is_safe_relative_name(name: &str) -> bool {
+    if name.is_empty() || name.contains('\\') || name.contains('?') || name.contains('#') {
+        return false;
+    }
+    let parts: Vec<_> = name.split('/').collect();
+    match parts.as_slice() {
+        [file] => *file != "." && *file != ".." && !file.is_empty(),
+        [server, file] => {
+            !server.is_empty()
+                && server.bytes().all(|b| b.is_ascii_digit())
+                && *file != "."
+                && *file != ".."
+                && !file.is_empty()
+        }
+        _ => false,
+    }
+}
 
 /// Legacy limit: 1,000,000 bytes (decimal megabyte), kept for parity.
 pub const MAX_IMAGE_BYTES: u32 = 1_000_000;
@@ -26,7 +53,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15);
 /// variant to its own localized error message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageError {
-    /// Content type is not png/jpg/jpeg/gif.
+    /// Content type is not PNG, JPEG, GIF, WebP or AVIF.
     UnsupportedType,
     /// Declared size exceeds [`MAX_IMAGE_BYTES`].
     TooLarge,
@@ -37,14 +64,22 @@ pub enum ImageError {
 /// The check uses the Discord-reported `content_type` (not the filename, F3:
 /// the legacy extension-from-filename check was spoofable) and the declared
 /// byte size. Accepted types: `image/png`, `image/jpeg` (+ the non-standard
-/// `image/jpg`), `image/gif`; parameters after `;` are ignored.
+/// `image/jpg`), `image/gif`, `image/webp`, `image/avif`; parameters after
+/// `;` are ignored.
 pub fn validate(content_type: Option<&str>, size: u32) -> Result<&'static str, ImageError> {
-    let normalized = content_type
-        .map(|ct| ct.split(';').next().unwrap_or(ct).trim().to_ascii_lowercase());
+    let normalized = content_type.map(|ct| {
+        ct.split(';')
+            .next()
+            .unwrap_or(ct)
+            .trim()
+            .to_ascii_lowercase()
+    });
     let ext = match normalized.as_deref() {
         Some("image/png") => "png",
         Some("image/jpeg") | Some("image/jpg") => "jpg",
         Some("image/gif") => "gif",
+        Some("image/webp") => "webp",
+        Some("image/avif") => "avif",
         _ => return Err(ImageError::UnsupportedType),
     };
     if size > MAX_IMAGE_BYTES {
@@ -53,11 +88,9 @@ pub fn validate(content_type: Option<&str>, size: u32) -> Result<&'static str, I
     Ok(ext)
 }
 
-/// Stored filename for a trophy image: `{guild_id}_{trophy_uuid}.{ext}`.
-/// UUID-based so it can never collide with legacy `{guild}_{legacy_id}.{ext}`
-/// files kept by the import.
+/// Stored relative path for a trophy image: `{guild_id}/{trophy_uuid}.{ext}`.
 pub fn filename(guild_id: i64, trophy_id: Uuid, ext: &str) -> String {
-    format!("{guild_id}_{trophy_id}.{ext}")
+    format!("{guild_id}/{trophy_id}.{ext}")
 }
 
 /// Downloads `url` and saves it under [`IMAGES_DIR`]/`filename`, returning the
@@ -92,20 +125,15 @@ pub async fn download(url: &str, filename: &str) -> anyhow::Result<Vec<u8>> {
     // /create and /edit interaction handlers, and a blocking write of up to
     // 1 MB would stall a worker thread (same rationale as tokio::fs::read
     // in /show's plan_image).
-    tokio::fs::create_dir_all(IMAGES_DIR).await.context("create images directory")?;
-    let path = Path::new(IMAGES_DIR).join(filename);
+    anyhow::ensure!(is_safe_relative_name(filename), "unsafe image filename");
+    let path = root().join(filename);
+    tokio::fs::create_dir_all(path.parent().context("image has no parent")?)
+        .await
+        .context("create images directory")?;
     tokio::fs::write(&path, &bytes)
         .await
         .with_context(|| format!("write {}", path.display()))?;
     Ok(bytes.to_vec())
-}
-
-/// True when the stored image value is a plain filename — no path separators,
-/// so joining it under [`IMAGES_DIR`] can never escape the directory. The
-/// same input class `/show` treats as hostile (see `plan_image`); filenames
-/// generated by [`filename`] always pass.
-pub fn is_plain_filename(name: &str) -> bool {
-    !name.contains('/') && !name.contains('\\')
 }
 
 /// Best-effort removal of a stored image (rollback path when the DB insert
@@ -117,11 +145,11 @@ pub fn is_plain_filename(name: &str) -> bool {
 /// `images/../…` unlink files outside [`IMAGES_DIR`] — mirroring the guard
 /// `/show` applies before reading the same field.
 pub async fn remove(filename: &str) {
-    if !is_plain_filename(filename) {
-        log::warn!("refusing to remove image with path separator in name: {filename:?}");
+    if !is_safe_relative_name(filename) {
+        log::warn!("refusing to remove unsafe image path: {filename:?}");
         return;
     }
-    let path = Path::new(IMAGES_DIR).join(filename);
+    let path = root().join(filename);
     if let Err(err) = tokio::fs::remove_file(&path).await
         && err.kind() != std::io::ErrorKind::NotFound
     {
@@ -139,6 +167,8 @@ mod tests {
         assert_eq!(validate(Some("image/jpeg"), 1), Ok("jpg"));
         assert_eq!(validate(Some("image/jpg"), 1), Ok("jpg"));
         assert_eq!(validate(Some("image/gif"), 1), Ok("gif"));
+        assert_eq!(validate(Some("image/webp"), 1), Ok("webp"));
+        assert_eq!(validate(Some("image/avif"), 1), Ok("avif"));
     }
 
     #[test]
@@ -150,9 +180,18 @@ mod tests {
 
     #[test]
     fn validate_rejects_unsupported_or_missing_content_types() {
-        assert_eq!(validate(Some("image/webp"), 1), Err(ImageError::UnsupportedType));
-        assert_eq!(validate(Some("text/html"), 1), Err(ImageError::UnsupportedType));
-        assert_eq!(validate(Some("application/octet-stream"), 1), Err(ImageError::UnsupportedType));
+        assert_eq!(
+            validate(Some("image/svg+xml"), 1),
+            Err(ImageError::UnsupportedType)
+        );
+        assert_eq!(
+            validate(Some("text/html"), 1),
+            Err(ImageError::UnsupportedType)
+        );
+        assert_eq!(
+            validate(Some("application/octet-stream"), 1),
+            Err(ImageError::UnsupportedType)
+        );
         assert_eq!(validate(None, 1), Err(ImageError::UnsupportedType));
     }
 
@@ -168,7 +207,7 @@ mod tests {
     #[test]
     fn filename_embeds_guild_and_trophy_uuid() {
         let id = Uuid::now_v7();
-        assert_eq!(filename(42, id, "png"), format!("42_{id}.png"));
+        assert_eq!(filename(42, id, "png"), format!("42/{id}.png"));
     }
 
     #[tokio::test]
@@ -179,8 +218,10 @@ mod tests {
     #[tokio::test]
     async fn remove_deletes_a_plain_filename_under_images_dir() {
         let name = filename(7, Uuid::now_v7(), "png");
-        tokio::fs::create_dir_all(IMAGES_DIR).await.unwrap();
-        let path = Path::new(IMAGES_DIR).join(&name);
+        let path = root().join(&name);
+        tokio::fs::create_dir_all(path.parent().unwrap())
+            .await
+            .unwrap();
         tokio::fs::write(&path, b"bytes").await.unwrap();
 
         remove(&name).await;
@@ -188,13 +229,15 @@ mod tests {
     }
 
     #[test]
-    fn is_plain_filename_rejects_path_separators() {
-        assert!(is_plain_filename("1_abc.png"));
-        assert!(is_plain_filename(&filename(1, Uuid::now_v7(), "gif")));
-        assert!(!is_plain_filename("../json.sqlite"));
-        assert!(!is_plain_filename("sub/dir.png"));
-        assert!(!is_plain_filename("..\\json.sqlite"));
-        assert!(!is_plain_filename("/etc/passwd"));
+    fn safe_relative_name_rejects_traversal() {
+        assert!(is_safe_relative_name("1_abc.png"));
+        assert!(is_safe_relative_name(&filename(1, Uuid::now_v7(), "gif")));
+        assert!(!is_safe_relative_name("1/../escape.png"));
+        assert!(!is_safe_relative_name("1/name.png?ex=123"));
+        assert!(!is_safe_relative_name("../json.sqlite"));
+        assert!(!is_safe_relative_name("sub/dir.png"));
+        assert!(!is_safe_relative_name("..\\json.sqlite"));
+        assert!(!is_safe_relative_name("/etc/passwd"));
     }
 
     #[tokio::test]
@@ -208,6 +251,9 @@ mod tests {
 
         let survived = Path::new(&sentinel).exists();
         tokio::fs::remove_file(&sentinel).await.unwrap();
-        assert!(survived, "remove() must not unlink files outside {IMAGES_DIR}/");
+        assert!(
+            survived,
+            "remove() must not unlink files outside {IMAGES_DIR}/"
+        );
     }
 }

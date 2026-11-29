@@ -1,7 +1,10 @@
 # Privacy Policy
 
-[Trophy Bot](https://github.com/jhg/trophy-bot) does **not** save any personal info
- about you, and can't read messages from users anyway.
+[Trophy Bot](https://github.com/jhg/trophy-bot) does not read messages from users and
+does not collect personal details such as your email address or real name. The only
+identifier linked to you that we store is your Discord user ID, and only to make the
+trophy features work: recording who created a trophy, who received an award, who
+granted it, and who a trophy is dedicated to.
 
 ## What data is handled by Trophy Bot?
 
@@ -25,11 +28,6 @@ Awards and rewards are also stored to make the bot work properly, this means tha
 
 Trophies are per-server, and the Server ID is saved to be linked to every content
  created with the bot.
-
-When the bot handles an exception, it sends anonymized debug info (no user-identifying data)
- to the developer via Discord.
-
-**Retention:** Error logs are stored only as long as necessary to fix bugs (maximum 30 days).
 
 Any bug reports, stripped of personal data, will be published indefinitely as public GitHub issues.
 

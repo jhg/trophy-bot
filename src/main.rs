@@ -1,5 +1,6 @@
 mod cli;
 mod bot;
+mod backup;
 mod domain;
 mod entities;
 mod i18n;
@@ -13,7 +14,17 @@ use bot::Bot;
 use anyhow::Result;
 
 #[tokio::main(flavor = "multi_thread")]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            log::error!("{error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
     let args = Cli::parse();
 
     log::debug!("DB URL: {}", redacted_db_url(&args.database_url));
@@ -21,6 +32,15 @@ async fn main() -> Result<()> {
         // The smoke flow manages its own disposable database; it never uses
         // `--database-url`.
         return smoke::run(&args).await;
+    }
+    if let Some(migrations::MigrateSubcommands::Backup { output }) = &args.command {
+        let db = sea_orm::Database::connect(&args.database_url).await?;
+        return backup::backup(&db, std::path::Path::new(output)).await;
+    }
+    if let Some(migrations::MigrateSubcommands::Restore { archive, replace, keep_env, use_backup_database_url }) = &args.command {
+        return backup::restore(&args.database_url, std::path::Path::new(archive), backup::RestoreOptions {
+            replace: *replace, keep_env: *keep_env, use_backup_database_url: *use_backup_database_url,
+        }).await;
     }
     if args.command.is_some() {
         return migrations::cli(args).await;

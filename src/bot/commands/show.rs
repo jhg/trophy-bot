@@ -51,12 +51,15 @@ pub(crate) async fn plan_image(images_dir: &Path, stored: Option<&str>) -> Image
     if stored.starts_with("https://") {
         return ImagePlan::Url(stored.to_string());
     }
-    if stored.contains('/') || stored.contains('\\') {
-        log::warn!("trophy image filename contains a path separator, using default: {stored:?}");
+    if !images::is_safe_relative_name(stored) {
+        log::warn!("unsafe trophy image filename, using default: {stored:?}");
         return ImagePlan::Url(DEFAULT_IMAGE_URL.to_string());
     }
     match tokio::fs::read(images_dir.join(stored)).await {
-        Ok(bytes) => ImagePlan::Attachment { filename: stored.to_string(), bytes },
+        Ok(bytes) => ImagePlan::Attachment {
+            filename: stored.rsplit('/').next().unwrap_or(stored).to_string(),
+            bytes,
+        },
         Err(err) => {
             log::warn!("trophy image file {stored:?} unreadable, using default: {err}");
             ImagePlan::Url(DEFAULT_IMAGE_URL.to_string())
@@ -119,7 +122,10 @@ async fn live_member_info(
             }
             match uid.to_user(ctx.serenity_context()).await {
                 Ok(user) => {
-                    let name = user.global_name.clone().unwrap_or_else(|| user.name.clone());
+                    let name = user
+                        .global_name
+                        .clone()
+                        .unwrap_or_else(|| user.name.clone());
                     (Some(name), false)
                 }
                 Err(err) => {
@@ -166,9 +172,7 @@ pub async fn show(
     // Dedication line: fetch live info only when the display mode needs it.
     let mode = settings::get_setting(db, guild_id.get() as i64, Setting::DedicationDisplay).await?;
     let (live_name, in_server) = match model.dedication_user_id {
-        Some(user_id) if mode != 0 => {
-            live_member_info(&ctx, guild_id, user_id, mode == 1).await
-        }
+        Some(user_id) if mode != 0 => live_member_info(&ctx, guild_id, user_id, mode == 1).await,
         _ => (None, false),
     };
     let dedication = format_dedication(
@@ -179,7 +183,7 @@ pub async fn show(
         in_server,
     );
 
-    let image = plan_image(Path::new(images::IMAGES_DIR), model.image.as_deref()).await;
+    let image = plan_image(&images::root(), model.image.as_deref()).await;
 
     let mut embed = serenity::CreateEmbed::new()
         .title(format!("{} {}", model.emoji, model.name))
@@ -188,7 +192,11 @@ pub async fn show(
         .colour(util::COLOR_MAIN)
         .field(
             i18n::t(&locale, "show-field-value"),
-            i18n::t_args(&locale, "show-value", &[("value", i64::from(model.value).into())]),
+            i18n::t_args(
+                &locale,
+                "show-value",
+                &[("value", i64::from(model.value).into())],
+            ),
             true,
         )
         .footer(serenity::CreateEmbedFooter::new(i18n::t_args(
@@ -232,7 +240,10 @@ mod tests {
     fn no_dedication_renders_nothing() {
         for mode in 0..=2 {
             assert_eq!(format_dedication(mode, None, None, None, false), None);
-            assert_eq!(format_dedication(mode, None, None, Some("live"), true), None);
+            assert_eq!(
+                format_dedication(mode, None, None, Some("live"), true),
+                None
+            );
         }
     }
 
@@ -298,7 +309,8 @@ mod tests {
 
     /// Unique throwaway directory for image tests.
     fn temp_dir() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("trophy-bot-show-test-{}", uuid::Uuid::now_v7()));
+        let dir =
+            std::env::temp_dir().join(format!("trophy-bot-show-test-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         dir
     }
@@ -306,7 +318,10 @@ mod tests {
     #[tokio::test]
     async fn no_image_uses_the_default_url() {
         let dir = temp_dir();
-        assert_eq!(plan_image(&dir, None).await, ImagePlan::Url(DEFAULT_IMAGE_URL.to_string()));
+        assert_eq!(
+            plan_image(&dir, None).await,
+            ImagePlan::Url(DEFAULT_IMAGE_URL.to_string())
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -314,17 +329,24 @@ mod tests {
     async fn https_image_is_passed_through_without_touching_disk() {
         let dir = temp_dir();
         let url = "https://cdn.discordapp.com/attachments/1/2/pic.png";
-        assert_eq!(plan_image(&dir, Some(url)).await, ImagePlan::Url(url.to_string()));
+        assert_eq!(
+            plan_image(&dir, Some(url)).await,
+            ImagePlan::Url(url.to_string())
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]
     async fn existing_local_file_is_attached_with_its_bytes() {
         let dir = temp_dir();
-        std::fs::write(dir.join("1_abc.png"), b"png-bytes").expect("write image");
+        std::fs::create_dir_all(dir.join("1")).unwrap();
+        std::fs::write(dir.join("1/abc.png"), b"png-bytes").expect("write image");
         assert_eq!(
-            plan_image(&dir, Some("1_abc.png")).await,
-            ImagePlan::Attachment { filename: "1_abc.png".to_string(), bytes: b"png-bytes".to_vec() }
+            plan_image(&dir, Some("1/abc.png")).await,
+            ImagePlan::Attachment {
+                filename: "abc.png".to_string(),
+                bytes: b"png-bytes".to_vec()
+            }
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -374,7 +396,10 @@ mod tests {
     #[test]
     fn handler_defers_before_live_member_lookups() {
         let src = include_str!("show.rs");
-        let handler = src.split("pub async fn show").nth(1).expect("show handler exists");
+        let handler = src
+            .split("pub async fn show")
+            .nth(1)
+            .expect("show handler exists");
         let defer = handler.find("ctx.defer()").expect("handler must defer");
         let lookup = handler
             .find("live_member_info(")
@@ -391,8 +416,11 @@ mod tests {
     #[test]
     fn all_show_messages_exist() {
         let locale = i18n::resolve(None);
-        let args: &[(&'static str, i18n::FluentValue<'static>)] =
-            &[("input", "Gold".into()), ("value", 10.into()), ("name", "Gold".into())];
+        let args: &[(&'static str, i18n::FluentValue<'static>)] = &[
+            ("input", "Gold".into()),
+            ("value", 10.into()),
+            ("name", "Gold".into()),
+        ];
         for key in [
             "show-error-not-found",
             "show-field-value",
@@ -401,7 +429,11 @@ mod tests {
             "show-field-dedicated",
             "show-footer",
         ] {
-            assert_ne!(i18n::t_args(&locale, key, args), key, "missing ftl message: {key}");
+            assert_ne!(
+                i18n::t_args(&locale, key, args),
+                key,
+                "missing ftl message: {key}"
+            );
         }
     }
 
@@ -419,8 +451,11 @@ mod tests {
     #[test]
     fn not_found_message_renders_the_input() {
         let locale = i18n::resolve(None);
-        let message =
-            i18n::t_args(&locale, "show-error-not-found", &[("input", "Golde".into())]);
+        let message = i18n::t_args(
+            &locale,
+            "show-error-not-found",
+            &[("input", "Golde".into())],
+        );
         assert!(message.contains("Golde"), "got: {message}");
     }
 }

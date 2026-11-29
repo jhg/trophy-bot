@@ -27,6 +27,11 @@ The contract for the rewrite: the Rust bot ships with **exactly the same command
 
 Trophy selection everywhere: by **name** (unique per guild, ADR 0005) with slash-command autocomplete, replacing the legacy numeric-ID + substring matching.
 
+Non-command parity: Rust now rotates the legacy bot's `Watching` profile
+activity every 60 seconds, including a quiet invitation to use `/invite`.
+See §5 and `core-behaviors.md` for the validated Node behavior. The support-server
+welcome role belongs to that server's administration, outside bot parity.
+
 ## 2. Cross-cutting fixes (affect every command)
 
 | Legacy defect | Rust fix |
@@ -94,7 +99,7 @@ Trophy selection everywhere: by **name** (unique per guild, ADR 0005) with slash
 | F29 | Panel refresh only via loop: 60s + 1s/guild ≈ 42 min full cycle at production scale | Event-driven update (debounced) on award/revoke/clear in that guild, plus a low-frequency reconciliation sweep |
 | F30 | Second `/panel create` orphans the previous message; delete leaves the message | On create: delete the old panel message first; on delete: delete the Discord message too (best effort, logged) |
 | F31 | Failed panel render leaves a "Creating panel..." stub recorded | Transactional: DB record only after successful send |
-| F32 | Stale panels (deleted channel/message) never cleaned | Reconciliation sweep removes records pointing at dead targets |
+| F32 | Stale panels (deleted channel/message) never cleaned | Reconciliation sweep removes a panel only when Discord confirms its channel is accessible and its message is absent; uncertain or inaccessible targets stay recorded for retry |
 | F33 | `/forgetme` tombstone `-1` instead of deletion; unlink errors swallowed | True cascade delete of all guild rows + image files; each failure logged; then leave guild |
 | F34 | `/stats` reports inflated cumulative counters and cache-size "users" | Live counts computed from the DB (guilds, trophies, awards) + accurate process stats |
 | F35 | `/ping` measures interaction→defer time | Real gateway ping + measured round trip |
@@ -113,6 +118,7 @@ Users may notice these; everything else must feel identical.
 8. **`/forgetme` confirmation buttons expire 60 seconds after issuance** — the legacy `forgetmeproceed` button stayed live forever; the Rust flow encodes the issue timestamp in the button custom ids (`src/bot/buttons.rs::CONFIRM_TIMEOUT_SECS`) and a stale press swaps the warning for an "expired" notice and strips the buttons, requiring `/forgetme` to be re-run. Deliberate safety improvement for an irreversible action; the window is announced in the warning embed itself, and being stateless it also survives restarts (commands-utility.md §/forgetme Rust target).
 9. **`/delete` asks for confirmation** — legacy /delete hard-deleted the trophy (and, via cascade semantics, every award of it) on a single un-confirmed command. The Rust flow first shows a warning embed stating how many awards the deletion will remove, with Confirm/Cancel buttons that only the invoker can press; the deletion (plus image cleanup and reward recompute) runs on confirm from `src/bot/buttons.rs`. Like the /forgetme buttons, the pair is stateless and expires 60 seconds after issuance (`src/bot/buttons.rs::CONFIRM_TIMEOUT_SECS`), announced in the warning itself. This implements the spec's Rust target (commands-trophy-management.md §/delete, "Add a confirmation button for destructive delete").
 10. **`/rewards remove` takes a string option with autocomplete instead of the legacy `Role` option** — required by F24: Discord's native role picker cannot select roles that no longer exist, so rewards pointing at deleted roles would be stuck forever. The option offers autocomplete over the configured rewards (label = live role name, or the id marked deleted; sent value = the stored role id) and also accepts a pasted role mention or raw id. Same validation and hierarchy checks as before.
+11. **Profile activity cycles through the eight legacy themes in a fixed order** instead of choosing randomly. Every theme, including `/invite`, appears regularly; the visible text and 10 s/60 s cadence remain (ADR 0011).
 
 ## 5. Scalability & maintainability requirements
 
@@ -122,6 +128,14 @@ Users may notice these; everything else must feel identical.
 - **Modular code** (CLAUDE.md rules): one module per command area, shared logic in dedicated modules, `main` minimal; `log` crate only.
 - **Tests are part of parity**: every F-item in §3 gets at least one test; the import gets count/score validation tests against fixture data shaped like the real anomalies (data-model-legacy.md).
 - **Graceful shutdown** (ADR 0009) covers background workers (panel updater) too.
+- **Profile activity**: on gateway ready, show a startup activity, wait 10 s,
+  then rotate every 60 s among the eight legacy themes: awards, trophies,
+  successful command runs, servers, users, uptime, `/invite`, and the champion
+  slogan. Use `Watching`; localize the text through the i18n catalog. Use live
+  trophy/award counts, the existing command-run total, and clearly defined
+  cache counts; do not present the imported `trophiesAwarded`/`rootTrophies`
+  historical counters as current totals. Log failures from fallible reads,
+  continue the loop, and stop and join the task during graceful shutdown.
 
 ## 6. Acceptance criteria
 
@@ -132,3 +146,7 @@ Ordered by current staging: items 2–3 are the near-term goal (code + import pr
 3. Every §3 fix demonstrated by a test; `cargo test` green.
 4. Smoke script on the test guild: create → award ×N → leaderboard → revoke (correct trophy!) → role reward applied → clear → panel updates.
 5. Legacy Node.js bot remains deployable for 24h rollback.
+6. On the test guild, verify that the profile shows the startup text, rotates
+   after 10 s and approximately every 60 s, includes `/invite` in its candidate
+   set, and stops cleanly with the bot; test the text selection and count sources
+   without waiting on real time or Discord.
