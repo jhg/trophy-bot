@@ -1,8 +1,7 @@
 # Architecture Decision Records
 
-Design and architecture decisions for the Rust rewrite of Trophy Bot. Each ADR is immutable once accepted; superseding decisions get a new ADR that references the old one.
-
-Format: Status / Context / Decision / Consequences.
+Design decisions and their original rationale. For current behavior, use the
+[command index](../specs/README.md) and Rust source.
 
 ## Index
 

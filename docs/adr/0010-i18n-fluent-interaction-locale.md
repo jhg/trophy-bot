@@ -16,6 +16,7 @@ The legacy bot stored a per-guild `language` field and half-implemented a locale
 
 ## Consequences
 
-- Zero translation cost at cutover; adding a language later touches no command code.
+- Adding response translations needs catalog files; localizing slash-command
+  names and descriptions also requires registration metadata.
 - Panels and other background output are per-guild localized, not per-user.
 - Command code uses the catalog for user-facing text.

@@ -19,13 +19,13 @@ computed from awards, not stored. See [ADRs](../adr/README.md).
 |---|---|---|---|
 | id | UUID | PK | UUIDv7, app-generated |
 | guild_id | i64 | NOT NULL, FK guilds ON DELETE CASCADE | |
-| legacy_id | text | NULL | old per-guild string ID ("1".."212"); NULL for post-cutover trophies |
-| creator_user_id | i64 | NULL | NULL for the 43 legacy trophies without creator |
+| legacy_id | text | NULL | old per-guild string ID; NULL for new trophies |
+| creator_user_id | i64 | NULL | may be absent in legacy data |
 | name | varchar(32) | NOT NULL | |
 | normalized_name | varchar(64) | NOT NULL | app-maintained: Unicode lowercase, keep alphanumeric of any script; if empty → lowercased raw name (ADR 0005) |
 | description | varchar(128) | NOT NULL default text | |
 | emoji | varchar(64) | NOT NULL default "🏆" | |
-| value | integer | NOT NULL, CHECK −999999..999999 | importer rounds the 44 legacy floats (half-away-from-zero, reported) |
+| value | integer | NOT NULL, CHECK −999999..999999 | importer rounds legacy floats and reports them |
 | image | varchar(255) | NULL | `<server_id>/<filename>` under `IMAGES_DIR`; old flat paths remain readable; NULL = no image |
 | dedication_user_id | i64 | NULL | |
 | dedication_text | varchar(32) | NULL | set for text-only dedications AND alongside user dedications (stored name) |
@@ -39,16 +39,17 @@ Indexes: `UNIQUE(guild_id, normalized_name)` (the ADR 0005 constraint), `(guild_
 
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
-| id | UUID | PK | UUIDv7 (time-ordered — gives F1 "most recent first" ordering) |
+| id | UUID | PK | UUIDv7 |
 | guild_id | i64 | NOT NULL, FK guilds ON DELETE CASCADE | denormalized on purpose for direct leaderboard queries |
 | user_id | i64 | NOT NULL | |
 | trophy_id | UUID | NOT NULL, FK trophies ON DELETE CASCADE | |
-| awarded_by | i64 | **NULL** | NULL for all imported legacy rows (never tracked); set for new awards (F9) |
+| awarded_by | i64 | NULL | NULL for imported awards; set for new awards |
 | awarded_at | timestamp | NOT NULL | synthetic for imports |
 | created_at / updated_at | timestamp | NOT NULL | |
 
-**NO** unique constraint on `(user_id, trophy_id)` — duplicates are required functionality (ADR 0002).
-Indexes: `(guild_id, user_id)` (user collections, scores), `(trophy_id)` (cascade, unused-trophy checks), `(guild_id, user_id, trophy_id, awarded_at)` (F1 revoke path).
+There is no unique constraint on `(user_id, trophy_id)`: duplicate awards are
+valid. Indexes: `(guild_id, user_id)`, `(trophy_id)`, and
+`(guild_id, user_id, trophy_id, awarded_at)`.
 
 Score is always `SELECT COALESCE(SUM(t.value),0) FROM user_trophies ut JOIN trophies t ON t.id = ut.trophy_id WHERE ut.guild_id = ? AND ut.user_id = ?`; leaderboard is the same grouped by `user_id` (ADR 0006).
 
@@ -64,7 +65,7 @@ Score is always `SELECT COALESCE(SUM(t.value),0) FROM user_trophies ut JOIN trop
 | leaderboard_format | smallint | NULL, CHECK 0..3 | NULL = default 0 |
 | created_at / updated_at | timestamp | NOT NULL | |
 
-NULL = "not explicitly set" → code-side default, mirroring legacy `getSetting` semantics (importer stores only keys present in legacy). Typed columns chosen over key/value rows: 5 fixed settings, compile-time checked.
+NULL means the setting was not explicitly set; code supplies the default.
 
 ## role_rewards
 
@@ -72,20 +73,21 @@ NULL = "not explicitly set" → code-side default, mirroring legacy `getSetting`
 |---|---|---|---|
 | id | UUID | PK | UUIDv7 |
 | guild_id | i64 | NOT NULL, FK guilds ON DELETE CASCADE | |
-| role_id | i64 | NOT NULL | kept even if the Discord role is deleted (F24: removable without cache) |
+| role_id | i64 | NOT NULL | kept even if the Discord role is deleted |
 | requirement | integer | NOT NULL, CHECK ≥ 1 | |
 | created_at / updated_at | timestamp | NOT NULL | |
 
-Indexes: `UNIQUE(guild_id, role_id)` (F22; importer dedupes the 7 legacy duplicate-role guilds keeping the lowest requirement). App-level rules (not DB constraints): max 20 per guild (F23), duplicate `requirement` rejected on add (legacy parity).
+Index: `UNIQUE(guild_id, role_id)`. The importer deduplicates old role IDs;
+the app limits new rewards to 20 per guild and rejects duplicate requirements.
 
 ## leaderboard_panels
 
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
-| guild_id | i64 | PK, FK guilds ON DELETE CASCADE | one panel per guild, enforced by PK (F30) |
+| guild_id | i64 | PK, FK guilds ON DELETE CASCADE | one panel per guild |
 | channel_id | i64 | NOT NULL | |
 | message_id | i64 | NOT NULL | |
-| created_at / updated_at | timestamp | NOT NULL | updated_at doubles as "last successful render" for the F32 reconciliation sweep |
+| created_at / updated_at | timestamp | NOT NULL | updated_at records the last successful render |
 
 ## bot_stats — key/value counters
 
@@ -93,7 +95,7 @@ Indexes: `UNIQUE(guild_id, role_id)` (F22; importer dedupes the 7 legacy duplica
 |---|---|---|---|
 | id | integer | PK auto-increment | (existing table shape) |
 | name | varchar | NOT NULL UNIQUE | e.g. `award`, `total`, `trophiesAwarded` (historical), `rootTrophies` (historical) |
-| total | i64 | NOT NULL default 0 | new counters count successful executions only (§2 parity) |
+| total | i64 | NOT NULL default 0 | new counters count successful executions |
 | created_at / updated_at | timestamp | NOT NULL | |
 
 Legacy counters are imported once as historical record and never used for validation.

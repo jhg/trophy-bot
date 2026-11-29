@@ -4,7 +4,8 @@
 
 ## Context
 
-Legacy trophy IDs are per-guild string counters ("1".."212", plus a `current` counter key). The first schema draft used `SERIAL` auto-increment. Auto-increment ties ID generation to the database (sequences diverge between the dev SQLite and prod PostgreSQL, and complicate bulk import), and sequential IDs leak creation order.
+Legacy trophy IDs are per-guild string counters. Generating IDs in the app
+keeps bulk import independent of SQLite and PostgreSQL sequences.
 
 ## Decision
 
