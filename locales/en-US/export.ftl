@@ -2,7 +2,7 @@
 # Keys are prefixed `export-` to never collide with other catalogs.
 
 export-title = 📦 Server data export
-export-description = Attached is a JSON export of this server's Trophy Bot data: { $trophies ->
+export-description = Attached is a JSON export of this server's { $bot_name } Bot data: { $trophies ->
     [one] { $trophies } trophy
    *[other] { $trophies } trophies
 }, { $awards ->

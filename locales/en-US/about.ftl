@@ -2,9 +2,9 @@
 # Note: Fluent continuation lines must not start with "*" or "[" — hence the
 # leading bullets before the bold/link markdown.
 
-about-title = About Trophy Bot 🏆
+about-title = About { $bot_name } Bot 🏆
 about-description =
-    Trophy Bot turns appreciation into custom trophies, scores and leaderboards for your server.
+    { $bot_name } Bot turns appreciation into custom trophies, scores and leaderboards for your server.
 
     • **Version:** { $version }
     • **Source code:** [GitHub](https://github.com/Aidanete/trophy-bot)
