@@ -34,7 +34,7 @@ mod show;
 pub(crate) mod stats;
 mod suggest;
 mod support;
-mod trophies;
+pub(super) mod trophies;
 
 use crate::bot::{Data, Error};
 
@@ -93,9 +93,30 @@ mod tests {
         assert_eq!(commands.len(), 24);
 
         let expected = [
-            "ping", "about", "help", "invite", "support", "suggest", "stats", "imsafe",
-            "permissions", "forgetme", "create", "edit", "delete", "award", "revoke", "clear",
-            "details", "show", "trophies", "leaderboard", "settings", "rewards", "panel", "export",
+            "ping",
+            "about",
+            "help",
+            "invite",
+            "support",
+            "suggest",
+            "stats",
+            "imsafe",
+            "permissions",
+            "forgetme",
+            "create",
+            "edit",
+            "delete",
+            "award",
+            "revoke",
+            "clear",
+            "details",
+            "show",
+            "trophies",
+            "leaderboard",
+            "settings",
+            "rewards",
+            "panel",
+            "export",
         ];
         for name in expected {
             find(&commands, name);
@@ -110,8 +131,18 @@ mod tests {
     fn management_commands_require_manage_guild() {
         let commands = all();
         for name in [
-            "imsafe", "permissions", "create", "edit", "delete", "award", "revoke", "clear",
-            "details", "settings", "rewards", "panel",
+            "imsafe",
+            "permissions",
+            "create",
+            "edit",
+            "delete",
+            "award",
+            "revoke",
+            "clear",
+            "details",
+            "settings",
+            "rewards",
+            "panel",
         ] {
             let command = &commands[find(&commands, name)];
             assert_eq!(

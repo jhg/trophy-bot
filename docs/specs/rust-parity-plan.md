@@ -75,7 +75,7 @@ welcome role belongs to that server's administration, outside bot parity.
 | F16 | Quit-user detection depends on gateway cache heuristics | Explicit membership check with documented fallback; `hide_quit_users` setting honored deterministically |
 | F17 | `/show` throws if the local image file is missing | Graceful fallback to the default trophy image; warning logged |
 | F18 | `/trophies user` shows "undefined's Trophies" on failed fetch | Proper fallback name |
-| F19 | `/trophies guild` manager/admin exemptions are dead code | Implement the documented INTENT: users with Manage Guild see unused trophies regardless of the setting |
+| F19 | `/trophies guild` manager/admin exemptions are dead code | Public pages follow `hide_unused_trophies` for all viewers; shared navigation must not reveal hidden trophies |
 | F20 | Orphaned award IDs silently skipped in displays but counted in stored score | Impossible by FK; importer drops+reports them (migration-import.md; production currently has 0) |
 | F36 | Dedication display mode 1 ("Always Name") never shows the live username (`GuildMember.username` undefined in v14) — always falls back to the stored creation-time name | Implement mode 1 correctly: resolve the live display name, fall back to the stored `dedication_text` |
 

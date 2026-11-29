@@ -29,8 +29,8 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::bot::commands::delete;
-use crate::bot::{images, reward_apply, util, Data, Error};
+use crate::bot::commands::{self, delete};
+use crate::bot::{Data, Error, images, reward_apply, util};
 use crate::entities::{guilds, trophies};
 use crate::i18n;
 
@@ -239,14 +239,26 @@ pub async fn handle_event(
     };
 
     let result = if let Some((button, issued_at)) = parse_custom_id(&component.data.custom_id) {
-        ("forgetme", handle_forgetme(ctx, component, data, button, issued_at).await)
+        (
+            "forgetme",
+            handle_forgetme(ctx, component, data, button, issued_at).await,
+        )
     } else if let Some((button, issued_at, invoker_id, trophy_id)) =
         parse_delete_custom_id(&component.data.custom_id)
     {
         (
             "delete",
-            handle_trophy_delete(ctx, component, data, button, issued_at, invoker_id, trophy_id)
-                .await,
+            handle_trophy_delete(
+                ctx, component, data, button, issued_at, invoker_id, trophy_id,
+            )
+            .await,
+        )
+    } else if let Some(navigation) =
+        commands::trophies::Navigation::parse(&component.data.custom_id)
+    {
+        (
+            "trophies",
+            handle_trophy_page(ctx, component, data, navigation).await,
         )
     } else {
         return Ok(()); // not one of ours
@@ -270,6 +282,63 @@ pub async fn handle_event(
             );
         }
     }
+    Ok(())
+}
+
+async fn handle_trophy_page(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    data: &Data,
+    navigation: commands::trophies::Navigation,
+) -> anyhow::Result<()> {
+    component
+        .create_response(&ctx.http, serenity::CreateInteractionResponse::Acknowledge)
+        .await?;
+    let Some(guild_id) = component.guild_id else {
+        return Ok(());
+    };
+    let current = &component.message;
+    if current.author.id != ctx.cache.current_user().id {
+        return Ok(());
+    }
+    let active = current.components.iter().flat_map(|row| &row.components).any(|item| {
+        matches!(item, serenity::ActionRowComponent::Button(button) if matches!(&button.data, serenity::ButtonKind::NonLink { custom_id, .. } if custom_id == &component.data.custom_id) && !button.disabled)
+    });
+    if !active {
+        return Ok(());
+    }
+    let locale = i18n::resolve(Some(&navigation.locale));
+    let requested = i64::try_from(navigation.destination()).unwrap_or(i64::MAX);
+    let (embed, components) = match navigation.kind {
+        commands::trophies::ListKind::Guild => {
+            commands::trophies::render_guild(data, guild_id.get() as i64, &locale, requested)
+                .await?
+        }
+        commands::trophies::ListKind::User(user_id) => {
+            let title = current
+                .embeds
+                .first()
+                .and_then(|embed| embed.title.clone())
+                .ok_or_else(|| anyhow::anyhow!("trophy list message has no title"))?;
+            commands::trophies::render_user(
+                data,
+                guild_id.get() as i64,
+                i64::try_from(user_id)?,
+                title,
+                &locale,
+                requested,
+            )
+            .await?
+        }
+    };
+    component
+        .edit_response(
+            &ctx.http,
+            serenity::EditInteractionResponse::new()
+                .embed(embed)
+                .components(components),
+        )
+        .await?;
     Ok(())
 }
 
@@ -525,10 +594,7 @@ async fn handle_forgetme(
 }
 
 /// Error-styled embed with the shared localized error title.
-fn error_embed(
-    locale: &i18n::LanguageIdentifier,
-    description: String,
-) -> serenity::CreateEmbed {
+fn error_embed(locale: &i18n::LanguageIdentifier, description: String) -> serenity::CreateEmbed {
     serenity::CreateEmbed::new()
         .title(i18n::t(locale, "common-error-title"))
         .description(description)
@@ -630,7 +696,12 @@ mod tests {
     #[test]
     fn fresh_owner_press_maps_confirm_to_purge_and_cancel_to_cancelled() {
         assert_eq!(
-            press_outcome(ForgetmeButton::Confirm, true, 1_000, 1_000 + CONFIRM_TIMEOUT_SECS),
+            press_outcome(
+                ForgetmeButton::Confirm,
+                true,
+                1_000,
+                1_000 + CONFIRM_TIMEOUT_SECS
+            ),
             PressOutcome::Purge
         );
         assert_eq!(
@@ -705,7 +776,12 @@ mod tests {
     #[test]
     fn delete_fresh_invoker_press_maps_confirm_and_cancel() {
         assert_eq!(
-            delete_press_outcome(DeleteButton::Confirm, true, 1_000, 1_000 + CONFIRM_TIMEOUT_SECS),
+            delete_press_outcome(
+                DeleteButton::Confirm,
+                true,
+                1_000,
+                1_000 + CONFIRM_TIMEOUT_SECS
+            ),
             DeletePressOutcome::Delete
         );
         assert_eq!(
@@ -823,14 +899,42 @@ mod tests {
         assert_eq!(image_files, vec!["1_img.png".to_string()]);
 
         assert!(
-            guilds::Entity::find_by_id(1).one(&db).await.unwrap().is_none(),
+            guilds::Entity::find_by_id(1)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none(),
             "true delete, not a tombstone"
         );
         assert!(trophies::Entity::find().all(&db).await.unwrap().is_empty());
-        assert!(user_trophies::Entity::find().all(&db).await.unwrap().is_empty());
-        assert!(guild_settings::Entity::find().all(&db).await.unwrap().is_empty());
-        assert!(role_rewards::Entity::find().all(&db).await.unwrap().is_empty());
-        assert!(leaderboard_panels::Entity::find().all(&db).await.unwrap().is_empty());
+        assert!(
+            user_trophies::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            guild_settings::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            role_rewards::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            leaderboard_panels::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -843,7 +947,10 @@ mod tests {
 
         let mut image_files = purge_guild_data(&db, 1).await.unwrap();
         image_files.sort();
-        assert_eq!(image_files, vec!["1_a.png".to_string(), "1_b.gif".to_string()]);
+        assert_eq!(
+            image_files,
+            vec!["1_a.png".to_string(), "1_b.gif".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -855,13 +962,32 @@ mod tests {
         let image_files = purge_guild_data(&db, 1).await.unwrap();
         assert_eq!(image_files, vec!["1_img.png".to_string()]);
 
-        assert!(guilds::Entity::find_by_id(2).one(&db).await.unwrap().is_some());
+        assert!(
+            guilds::Entity::find_by_id(2)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(trophies::Entity::find().all(&db).await.unwrap().len(), 1);
-        assert_eq!(user_trophies::Entity::find().all(&db).await.unwrap().len(), 1);
-        assert_eq!(guild_settings::Entity::find().all(&db).await.unwrap().len(), 1);
-        assert_eq!(role_rewards::Entity::find().all(&db).await.unwrap().len(), 1);
         assert_eq!(
-            leaderboard_panels::Entity::find().all(&db).await.unwrap().len(),
+            user_trophies::Entity::find().all(&db).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            guild_settings::Entity::find().all(&db).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            role_rewards::Entity::find().all(&db).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            leaderboard_panels::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .len(),
             1
         );
     }
@@ -873,6 +999,12 @@ mod tests {
 
         let image_files = purge_guild_data(&db, 999).await.unwrap();
         assert!(image_files.is_empty());
-        assert!(guilds::Entity::find_by_id(1).one(&db).await.unwrap().is_some());
+        assert!(
+            guilds::Entity::find_by_id(1)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 }

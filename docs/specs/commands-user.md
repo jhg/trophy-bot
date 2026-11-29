@@ -134,6 +134,23 @@ Permissions: none. Cooldown: none. Reply: public embed, possibly with a file att
 
 ## /trophies
 
+### Rust navigation
+
+The Rust bot keeps the optional `page` argument on both subcommands and adds
+public previous/next buttons when more than one page exists. Any member who
+can interact with the message may navigate it; `/trophies user` keeps the
+original target user. Each press reloads the data and edits the same message,
+clamping the requested page if the list has become shorter. Buttons do not
+inherit custom application-command restrictions configured in Discord's
+Integrations UI. Navigation buttons carry the resolved locale of the original
+command interaction, so another member pressing them does not change the
+message language. This currently resolves to `en-US`, the only catalog.
+
+For `/trophies guild`, every public page follows the server's
+`hide_unused_trophies` setting. The former manager exemption is not applied to
+public replies: otherwise any member pressing a shared button could expose
+the hidden trophies. This is a deliberate Rust behavior change.
+
 Parent command "See a list of trophies." with two subcommands (`trophies.js:5-18`). No permissions, no cooldown, public replies.
 
 ### /trophies user
