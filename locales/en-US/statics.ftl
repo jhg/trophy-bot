@@ -25,6 +25,7 @@ help-description =
     ⚙️ **Server setup** (requires Manage Server)
     • `/settings` — configure the bot for this server
     • `/rewards` — automatic role rewards based on score
+    • `/role-trophies` — automatically award trophies based on member roles
     • `/panel` — auto-updating leaderboard panel
     • `/export` — export your server's data (requires Administrator)
 

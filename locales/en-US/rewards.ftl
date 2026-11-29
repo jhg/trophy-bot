@@ -8,6 +8,7 @@ rewards-add-error-requirement = The requirement must be at least 1.
 rewards-add-error-requirement-too-large = The requirement is too large. The maximum is { $max }.
 rewards-add-error-limit = This server already has the maximum of { $max } role rewards.
 rewards-add-error-duplicate-role = { $role } is already a role reward. Remove it first if you want to change its requirement.
+rewards-add-error-role-trophy = That role already grants a trophy through /role-trophies. Choose another role to avoid a reward cycle.
 rewards-add-error-duplicate-requirement = There is already a role reward with a requirement of **{ $requirement }**.
 
 ## Hierarchy check (F21), shared by add and remove

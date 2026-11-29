@@ -6,6 +6,7 @@ pub mod profile_activity;
 pub mod render;
 pub mod resolver;
 pub mod reward_apply;
+pub mod role_trophies;
 pub mod util;
 
 use anyhow::Result;
@@ -25,6 +26,7 @@ pub struct Data {
     /// F29: handle used by score-changing commands (award/revoke/clear) to
     /// request a debounced refresh of the guild's leaderboard panel.
     pub panel_signal: panel_updater::PanelSignal,
+    pub members_intent: bool,
     activity_ready: tokio::sync::mpsc::UnboundedSender<serenity::all::Context>,
 }
 
@@ -47,9 +49,32 @@ pub struct Bot {
     panel_shutdown: tokio::sync::watch::Sender<bool>,
 }
 
+fn member_events_available(flags: Option<serenity::all::ApplicationFlags>) -> bool {
+    flags.is_some_and(|flags| {
+        flags.intersects(
+            serenity::all::ApplicationFlags::GATEWAY_GUILD_MEMBERS
+                | serenity::all::ApplicationFlags::GATEWAY_GUILD_MEMBERS_LIMITED,
+        )
+    })
+}
+
 impl Bot {
     #[inline]
     pub async fn new(args: &Cli) -> Result<Self> {
+        let http = serenity::http::Http::new(&args.token);
+        let members = match http.get_current_application_info().await {
+            Ok(app) => member_events_available(app.flags),
+            Err(err) => {
+                log::warn!(
+                    "Could not check member intent access; role trophy rules are inactive: {err}"
+                );
+                false
+            }
+        };
+        Self::new_with_members(args, members).await
+    }
+
+    pub async fn new_with_members(args: &Cli, members: bool) -> Result<Self> {
         let id = args.bot_id.parse()?;
         let test_guild_id = args.test_guild_id.map(GuildId::from);
 
@@ -60,16 +85,33 @@ impl Bot {
         let (panel_shutdown, panel_shutdown_rx) = tokio::sync::watch::channel(false);
         let (activity_ready, activity_events) = tokio::sync::mpsc::unbounded_channel();
 
-        let client = serenity::Client::builder(&args.token, serenity::all::GatewayIntents::GUILDS)
+        let intents = serenity::all::GatewayIntents::GUILDS
+            | if members {
+                serenity::all::GatewayIntents::GUILD_MEMBERS
+            } else {
+                serenity::all::GatewayIntents::empty()
+            };
+        if !members {
+            log::warn!("Member intent unavailable; role trophy rules are inactive");
+        }
+        let client = serenity::Client::builder(&args.token, intents)
             .activity(serenity::all::ActivityData::watching(
                 profile_activity::STARTUP_ACTIVITY,
             ))
             .application_id(id)
-            .framework(Self::framework(test_guild_id, db.clone(), panel_signal, activity_ready))
+            .framework(Self::framework(
+                test_guild_id,
+                db.clone(),
+                panel_signal,
+                activity_ready,
+                members,
+            ))
             .await?;
 
         let activity_task = tokio::task::spawn(profile_activity::run(
-            db.clone(), activity_events, panel_shutdown_rx.clone(),
+            db.clone(),
+            activity_events,
+            panel_shutdown_rx.clone(),
         ));
 
         // Background panel updater (ADR 0009: stopped + joined by `run`).
@@ -102,6 +144,7 @@ impl Bot {
         db: DatabaseConnection,
         panel_signal: panel_updater::PanelSignal,
         activity_ready: tokio::sync::mpsc::UnboundedSender<serenity::all::Context>,
+        members_intent: bool,
     ) -> impl Framework {
         poise::Framework::builder()
             .options(poise::FrameworkOptions {
@@ -117,6 +160,11 @@ impl Bot {
                         if matches!(event, serenity::all::FullEvent::Ready { .. }) {
                             let _ = data.activity_ready.send(ctx.clone());
                         }
+                        if data.members_intent
+                            && let Err(err) = role_trophies::handle_event(ctx, event, data).await
+                        {
+                            log::error!("Role trophy event failed: {err:#}");
+                        }
                         buttons::handle_event(ctx, event, framework, data).await
                     })
                 },
@@ -124,16 +172,25 @@ impl Bot {
             })
             .setup(move |ctx, _ready, framework| {
                 Box::pin(async move {
-                    let builders = poise::builtins::create_application_commands(&framework.options().commands);
+                    let builders =
+                        poise::builtins::create_application_commands(&framework.options().commands);
 
                     if let Some(guild_id) = test_guild_id {
                         guild_id.set_commands(&ctx.http, builders).await?;
-                        log::warn!("TEST_GUILD_ID is set: slash commands are registered only in guild {}", guild_id);
+                        log::warn!(
+                            "TEST_GUILD_ID is set: slash commands are registered only in guild {}",
+                            guild_id
+                        );
                     } else {
                         Command::set_global_commands(&ctx.http, builders).await?;
                         log::info!("Sync commands globally");
                     }
-                    Ok(Data { db, panel_signal, activity_ready })
+                    Ok(Data {
+                        db,
+                        panel_signal,
+                        activity_ready,
+                        members_intent,
+                    })
                 })
             })
             .build()
@@ -258,7 +315,9 @@ fn root_command_name<'a>(
     parents: &'a [&'a poise::Command<Data, Error>],
     invoked: &'a poise::Command<Data, Error>,
 ) -> &'a str {
-    parents.first().map_or(invoked.name.as_str(), |root| root.name.as_str())
+    parents
+        .first()
+        .map_or(invoked.name.as_str(), |root| root.name.as_str())
 }
 
 /// Bumps the `total` + per-command counters in `bot_stats`. Failures are
@@ -298,18 +357,32 @@ async fn handle_framework_error(error: poise::FrameworkError<'_, Data, Error>) {
             log::error!("Command /{command} panicked (guild={guild:?}, user={user}): {payload:?}");
             i18n::t(&locale, "common-error-generic")
         }
-        poise::FrameworkError::CooldownHit { remaining_cooldown, .. } => {
+        poise::FrameworkError::CooldownHit {
+            remaining_cooldown, ..
+        } => {
             let seconds = remaining_cooldown.as_secs().max(1);
-            log::debug!("Cooldown hit on /{command} (guild={guild:?}, user={user}): {seconds}s left");
-            i18n::t_args(&locale, "common-error-cooldown", &[("seconds", seconds.into())])
+            log::debug!(
+                "Cooldown hit on /{command} (guild={guild:?}, user={user}): {seconds}s left"
+            );
+            i18n::t_args(
+                &locale,
+                "common-error-cooldown",
+                &[("seconds", seconds.into())],
+            )
         }
-        poise::FrameworkError::MissingUserPermissions { missing_permissions, .. } => {
+        poise::FrameworkError::MissingUserPermissions {
+            missing_permissions,
+            ..
+        } => {
             log::warn!(
                 "User {user} lacks permissions {missing_permissions:?} for /{command} (guild={guild:?})"
             );
             i18n::t(&locale, "common-error-missing-user-permissions")
         }
-        poise::FrameworkError::MissingBotPermissions { missing_permissions, .. } => {
+        poise::FrameworkError::MissingBotPermissions {
+            missing_permissions,
+            ..
+        } => {
             log::warn!(
                 "Bot lacks permissions {missing_permissions} for /{command} (guild={guild:?}, user={user})"
             );
@@ -355,7 +428,7 @@ async fn handle_framework_error(error: poise::FrameworkError<'_, Data, Error>) {
 async fn shutdown_signal() -> Result<()> {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut sigterm = signal(SignalKind::terminate())?;
         tokio::select! {
             result = tokio::signal::ctrl_c() => result?,
@@ -370,6 +443,14 @@ async fn shutdown_signal() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn member_intent_requires_either_application_access_flag() {
+        use serenity::all::ApplicationFlags;
+        assert!(!member_events_available(None));
+        assert!(!member_events_available(Some(ApplicationFlags::empty())));
+        assert!(member_events_available(Some(ApplicationFlags::GATEWAY_GUILD_MEMBERS)));
+        assert!(member_events_available(Some(ApplicationFlags::GATEWAY_GUILD_MEMBERS_LIMITED)));
+    }
     use crate::domain::test_support::fresh_db;
     use crate::entities::bot_stats;
     use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter};
@@ -390,7 +471,11 @@ mod tests {
             "common-error-not-owner",
             "common-error-invalid-input",
         ] {
-            assert_ne!(i18n::t(&locale, key), key, "missing catalog entry for {key}");
+            assert_ne!(
+                i18n::t(&locale, key),
+                key,
+                "missing catalog entry for {key}"
+            );
         }
     }
 
@@ -454,7 +539,9 @@ mod tests {
     async fn record_run_counters_swallows_database_errors() {
         let mut options = ConnectOptions::new("sqlite::memory:");
         options.max_connections(1).sqlx_logging(false);
-        let db = Database::connect(options).await.expect("connect to in-memory sqlite");
+        let db = Database::connect(options)
+            .await
+            .expect("connect to in-memory sqlite");
 
         record_run_counters(&db, "award").await; // must not panic or error
     }
@@ -475,7 +562,10 @@ mod tests {
             .expect("rewards add registered");
         assert_eq!(root_command_name(&[rewards], add), "rewards");
 
-        let ping = all.iter().find(|c| c.name == "ping").expect("ping registered");
+        let ping = all
+            .iter()
+            .find(|c| c.name == "ping")
+            .expect("ping registered");
         assert_eq!(root_command_name(&[], ping), "ping");
     }
 
@@ -497,7 +587,10 @@ mod tests {
             7u8
         });
         let exit = until_shutdown_or_runner_exit(async { Ok(()) }, &mut runner).await;
-        assert!(exit.is_none(), "a shutdown signal must not report an early exit");
+        assert!(
+            exit.is_none(),
+            "a shutdown signal must not report an early exit"
+        );
         runner.abort();
     }
 
@@ -505,8 +598,7 @@ mod tests {
     async fn early_runner_exit_is_detected_without_a_signal() {
         let mut runner = tokio::task::spawn(async { 7u8 });
         let exit =
-            until_shutdown_or_runner_exit(std::future::pending::<Result<()>>(), &mut runner)
-                .await;
+            until_shutdown_or_runner_exit(std::future::pending::<Result<()>>(), &mut runner).await;
         let join_result = exit.expect("runner death must end the wait");
         assert_eq!(join_result.expect("runner task joined"), 7);
     }

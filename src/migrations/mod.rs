@@ -5,13 +5,17 @@ use sea_orm::{ConnectOptions, Database};
 use sea_orm_migration::prelude::*;
 
 mod m20260708_000001_initial_schema;
+mod m20261130_000001_role_trophies;
 
 pub struct Migrator;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(m20260708_000001_initial_schema::Migration)]
+        vec![
+            Box::new(m20260708_000001_initial_schema::Migration),
+            Box::new(m20261130_000001_role_trophies::Migration),
+        ]
     }
 }
 
@@ -785,6 +789,6 @@ mod tests {
         let applied = Migrator::get_applied_migrations(&db)
             .await
             .expect("read applied migrations");
-        assert_eq!(applied.len(), 1);
+        assert_eq!(applied.len(), Migrator::migrations().len());
     }
 }

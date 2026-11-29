@@ -3,6 +3,7 @@
 pub mod normalize;
 pub mod queries;
 pub mod rewards;
+pub(crate) mod role_rule_lock;
 pub mod settings;
 
 #[cfg(test)]

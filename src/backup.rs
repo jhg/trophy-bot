@@ -15,14 +15,26 @@ use sha2::{Digest, Sha256};
 
 use crate::bot::images;
 use crate::entities::{
-    bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies, user_trophies,
+    bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, role_trophy_observations,
+    role_trophy_rules, trophies, user_trophies,
 };
 use crate::migrations::Migrator;
 
 const FORMAT: &str = "trophy-bot-backup";
 const FORMAT_VERSION: u32 = 1;
 const PAGE: u64 = 500;
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 9] = [
+    "guilds",
+    "trophies",
+    "user_trophies",
+    "guild_settings",
+    "role_rewards",
+    "role_trophy_rules",
+    "role_trophy_observations",
+    "leaderboard_panels",
+    "bot_stats",
+];
+const OLD_TABLES: [&str; 7] = [
     "guilds",
     "trophies",
     "user_trophies",
@@ -83,6 +95,13 @@ fn table_path(name: &str) -> String {
 fn schema_version() -> Result<String> {
     Ok(Migrator::migrations()
         .last()
+        .context("no migrations registered")?
+        .name()
+        .to_owned())
+}
+fn old_schema_version() -> Result<String> {
+    Ok(Migrator::migrations()
+        .first()
         .context("no migrations registered")?
         .name()
         .to_owned())
@@ -200,6 +219,8 @@ pub async fn backup(db: &DatabaseConnection, path: &Path) -> Result<()> {
     measure!(user_trophies::Entity, "user_trophies");
     measure!(guild_settings::Entity, "guild_settings");
     measure!(role_rewards::Entity, "role_rewards");
+    measure!(role_trophy_rules::Entity, "role_trophy_rules");
+    measure!(role_trophy_observations::Entity, "role_trophy_observations");
     measure!(leaderboard_panels::Entity, "leaderboard_panels");
     measure!(bot_stats::Entity, "bot_stats");
 
@@ -213,7 +234,10 @@ pub async fn backup(db: &DatabaseConnection, path: &Path) -> Result<()> {
         }
         for trophy in batch {
             if let Some(name) = trophy.image {
-                ensure!(images::is_safe_relative_name(&name), "unsafe image name: {name}");
+                ensure!(
+                    images::is_safe_relative_name(&name),
+                    "unsafe image name: {name}"
+                );
                 if !images.contains_key(&name) {
                     images.insert(name.clone(), hash_file(&images::root().join(&name))?);
                 }
@@ -283,6 +307,8 @@ pub async fn backup(db: &DatabaseConnection, path: &Path) -> Result<()> {
         write_table!(user_trophies::Entity, "user_trophies");
         write_table!(guild_settings::Entity, "guild_settings");
         write_table!(role_rewards::Entity, "role_rewards");
+        write_table!(role_trophy_rules::Entity, "role_trophy_rules");
+        write_table!(role_trophy_observations::Entity, "role_trophy_observations");
         write_table!(leaderboard_panels::Entity, "leaderboard_panels");
         write_table!(bot_stats::Entity, "bot_stats");
         for (name, meta) in &manifest.images {
@@ -395,10 +421,14 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
     let mut settings_guilds = BTreeSet::new();
     let mut reward_ids = BTreeSet::new();
     let mut reward_roles = BTreeSet::new();
+    let mut rule_ids = BTreeSet::new();
+    let mut rule_links = BTreeSet::new();
+    let mut observation_links = BTreeSet::new();
     let mut panel_guilds = BTreeSet::new();
     let mut stat_ids = BTreeSet::new();
     let mut stat_names = BTreeSet::new();
     let mut next_table = 0;
+    let mut expected_tables: &[&str] = &TABLES;
     for (position, entry) in archive.entries()?.enumerate() {
         let mut entry = entry?;
         ensure!(
@@ -419,12 +449,16 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                 "unsupported backup format"
             );
             ensure!(
-                m.schema_version == schema_version()?,
+                m.schema_version == schema_version()? || m.schema_version == old_schema_version()?,
                 "unsupported backup schema version: {}",
                 m.schema_version
             );
+            if m.schema_version == old_schema_version()? {
+                expected_tables = &OLD_TABLES;
+            }
             ensure!(
-                m.tables.len() == TABLES.len() && TABLES.iter().all(|t| m.tables.contains_key(*t)),
+                m.tables.len() == expected_tables.len()
+                    && expected_tables.iter().all(|t| m.tables.contains_key(*t)),
                 "unexpected table list"
             );
             manifest = Some(m);
@@ -436,12 +470,12 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                 .and_then(|s| s.strip_suffix(".jsonl"))
             {
                 ensure!(
-                    next_table < TABLES.len() && name == TABLES[next_table],
+                    next_table < expected_tables.len() && name == expected_tables[next_table],
                     "tables are out of order: {name}"
                 );
                 next_table += 1;
                 ensure!(
-                    TABLES.contains(&name) && table_seen.insert(name.to_owned()),
+                    expected_tables.contains(&name) && table_seen.insert(name.to_owned()),
                     "unexpected or duplicate table: {name}"
                 );
                 let actual = match name {
@@ -465,7 +499,10 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                             "duplicate trophy name"
                         );
                         if let Some(image) = trophy.image {
-                            ensure!(images::is_safe_relative_name(&image), "unsafe image name: {image}");
+                            ensure!(
+                                images::is_safe_relative_name(&image),
+                                "unsafe image name: {image}"
+                            );
                             image_refs.insert(image);
                         }
                         Ok(())
@@ -505,6 +542,30 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                         );
                         Ok(())
                     })?,
+                    "role_trophy_rules" => table_lines(&mut entry, |row| {
+                        let model: role_trophy_rules::Model = serde_json::from_slice(row)?;
+                        ensure!(
+                            guild_ids.contains(&model.guild_id)
+                                && trophy_guilds.get(&model.trophy_id) == Some(&model.guild_id)
+                                && rule_ids.insert(model.id)
+                                && rule_links.insert((
+                                    model.guild_id,
+                                    model.role_id,
+                                    model.trophy_id
+                                )),
+                            "invalid or duplicate role trophy rule"
+                        );
+                        Ok(())
+                    })?,
+                    "role_trophy_observations" => table_lines(&mut entry, |row| {
+                        let model: role_trophy_observations::Model = serde_json::from_slice(row)?;
+                        ensure!(
+                            rule_ids.contains(&model.rule_id)
+                                && observation_links.insert((model.rule_id, model.user_id)),
+                            "invalid or duplicate role trophy observation"
+                        );
+                        Ok(())
+                    })?,
                     "leaderboard_panels" => table_lines(&mut entry, |row| {
                         let model: leaderboard_panels::Model = serde_json::from_slice(row)?;
                         ensure!(
@@ -532,7 +593,10 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                     "table checksum/count mismatch: {name}"
                 );
             } else if let Some(name) = path.strip_prefix("images/") {
-                ensure!(next_table == TABLES.len(), "images appear before tables");
+                ensure!(
+                    next_table == expected_tables.len(),
+                    "images appear before tables"
+                );
                 ensure!(
                     images::is_safe_relative_name(name) && image_seen.insert(name.to_owned()),
                     "unexpected or duplicate image: {name}"
@@ -547,7 +611,10 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                     "image checksum mismatch: {name}"
                 );
             } else if path == ".env" {
-                ensure!(next_table == TABLES.len(), ".env appears before tables");
+                ensure!(
+                    next_table == expected_tables.len(),
+                    ".env appears before tables"
+                );
                 ensure!(env.is_none(), "duplicate .env entry");
                 env = Some(read_limited(&mut entry, 1_000_000)?);
             } else {
@@ -557,7 +624,7 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
     }
     let manifest = manifest.context("empty backup")?;
     ensure!(
-        table_seen.len() == TABLES.len(),
+        table_seen.len() == expected_tables.len(),
         "backup is missing a table"
     );
     ensure!(
@@ -726,6 +793,8 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
         empty!(user_trophies::Entity);
         empty!(guild_settings::Entity);
         empty!(role_rewards::Entity);
+        empty!(role_trophy_rules::Entity);
+        empty!(role_trophy_observations::Entity);
         empty!(leaderboard_panels::Entity);
         empty!(bot_stats::Entity);
         if let Some(env) = &restored_env {
@@ -818,6 +887,14 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
                     import_table!(guild_settings::Entity, guild_settings::Model, |m| m)
                 }
                 "role_rewards" => import_table!(role_rewards::Entity, role_rewards::Model, |m| m),
+                "role_trophy_rules" => {
+                    import_table!(role_trophy_rules::Entity, role_trophy_rules::Model, |m| m)
+                }
+                "role_trophy_observations" => import_table!(
+                    role_trophy_observations::Entity,
+                    role_trophy_observations::Model,
+                    |m| m
+                ),
                 "leaderboard_panels" => {
                     import_table!(leaderboard_panels::Entity, leaderboard_panels::Model, |m| m)
                 }
@@ -870,7 +947,7 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
         }
     }
     ensure!(
-        restored_tables.len() == TABLES.len() && restored_env,
+        restored_tables.len() == checked.manifest.tables.len() && restored_env,
         "archive changed after preflight"
     );
     for name in checked.manifest.images.keys() {

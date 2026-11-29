@@ -1,6 +1,6 @@
 # Database schema
 
-The seven application tables are defined by SeaORM migrations in `src/migrations/`.
+The nine application tables are defined by SeaORM migrations in `src/migrations/`.
 SQLite and PostgreSQL share the schema. UUIDv7 IDs and timestamps are generated
 by the application; guild deletion cascades to its child rows. User score is
 computed from awards, not stored. See [ADRs](../adr/README.md).
@@ -79,6 +79,14 @@ NULL means the setting was not explicitly set; code supplies the default.
 
 Index: `UNIQUE(guild_id, role_id)`. The importer deduplicates old role IDs;
 the app limits new rewards to 20 per guild and rejects duplicate requirements.
+
+## role_trophy_rules and role_trophy_observations
+
+`role_trophy_rules` links a server role to a trophy and stores whether awards
+repeat after an observed loss and reacquisition. `(guild_id, role_id,
+trophy_id)` is unique. `role_trophy_observations` stores the last observed role
+state and whether it was ever awarded for each `(rule_id, user_id)` primary key.
+Both tables cascade when their parent rule, trophy, or guild is deleted.
 
 ## leaderboard_panels
 

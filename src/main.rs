@@ -1,6 +1,6 @@
-mod cli;
-mod bot;
 mod backup;
+mod bot;
+mod cli;
 mod domain;
 mod entities;
 mod i18n;
@@ -9,9 +9,9 @@ mod legacy;
 mod migrations;
 mod smoke;
 
-use cli::Cli;
-use bot::Bot;
 use anyhow::Result;
+use bot::Bot;
+use cli::Cli;
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> std::process::ExitCode {
@@ -37,19 +37,46 @@ async fn run() -> Result<()> {
         let db = sea_orm::Database::connect(&args.database_url).await?;
         return backup::backup(&db, std::path::Path::new(output)).await;
     }
-    if let Some(migrations::MigrateSubcommands::Restore { archive, replace, keep_env, use_backup_database_url }) = &args.command {
-        return backup::restore(&args.database_url, std::path::Path::new(archive), backup::RestoreOptions {
-            replace: *replace, keep_env: *keep_env, use_backup_database_url: *use_backup_database_url,
-        }).await;
+    if let Some(migrations::MigrateSubcommands::Restore {
+        archive,
+        replace,
+        keep_env,
+        use_backup_database_url,
+    }) = &args.command
+    {
+        return backup::restore(
+            &args.database_url,
+            std::path::Path::new(archive),
+            backup::RestoreOptions {
+                replace: *replace,
+                keep_env: *keep_env,
+                use_backup_database_url: *use_backup_database_url,
+            },
+        )
+        .await;
     }
     if args.command.is_some() {
         return migrations::cli(args).await;
     }
 
-    Bot::new(&args)
-        .await?
-        .run()
-        .await
+    match Bot::new(&args).await?.run().await {
+        Err(error)
+            if error.downcast_ref::<serenity::Error>().is_some_and(|err| {
+                matches!(
+                    err,
+                    serenity::Error::Gateway(
+                        serenity::gateway::GatewayError::DisallowedGatewayIntents
+                    )
+                )
+            }) =>
+        {
+            log::warn!(
+                "Discord rejected the member intent; restarting shards without role trophy automation"
+            );
+            Bot::new_with_members(&args, false).await?.run().await
+        }
+        other => other,
+    }
 }
 
 /// Redacts the userinfo (user:password) portion of a database URL so it can

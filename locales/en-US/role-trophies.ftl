@@ -1,0 +1,15 @@
+role-trophies-conflict-reward = That role is already assigned by /rewards. Choose another role to avoid a reward cycle.
+role-trophies-duplicate = This role and trophy are already linked.
+role-trophies-limit = This server already has 200 role-to-trophy rules.
+role-trophies-mode-once = once per user
+role-trophies-mode-repeat = each time the role is gained
+role-trophies-added = Rule saved: { $role } grants **{ $trophy }** ({ $mode }). Existing role holders receive it on their next observed member update.
+role-trophies-added-inactive = Rule saved: { $role } grants **{ $trophy }** ({ $mode }). Automatic awards are inactive because the member intent is unavailable.
+role-trophies-title = Role trophies
+role-trophies-entry = { $role } → **{ $trophy }** ({ $mode })
+role-trophies-empty = No role-to-trophy rules yet.
+role-trophies-active = Active · Page { $page } of { $last }
+role-trophies-inactive = Inactive: member intent unavailable · Page { $page } of { $last }
+role-trophies-invalid-role = Enter a role mention or numeric role ID.
+role-trophies-not-found = That rule does not exist.
+role-trophies-removed = Rule removed. Recreating it starts a new award history.
