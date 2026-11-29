@@ -131,6 +131,21 @@ mod tests {
     }
 
     #[test]
+    fn holders_is_in_discord_registration_payload() {
+        let payload = poise::builtins::create_application_commands(&all());
+        let commands = serde_json::to_value(payload).expect("serialize Discord commands");
+        let holders = commands
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|command| command["name"] == "holders")
+            .expect("/holders in Discord payload");
+        let options = holders["options"].as_array().expect("holders options");
+        assert_eq!(options[0]["name"], "trophy");
+        assert_eq!(options[1]["name"], "page");
+    }
+
+    #[test]
     fn management_commands_require_manage_guild() {
         let commands = all();
         for name in [

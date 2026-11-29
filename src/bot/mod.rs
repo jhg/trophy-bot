@@ -128,7 +128,7 @@ impl Bot {
 
                     if let Some(guild_id) = test_guild_id {
                         guild_id.set_commands(&ctx.http, builders).await?;
-                        log::info!("Sync commands in test guild {}", guild_id);
+                        log::warn!("TEST_GUILD_ID is set: slash commands are registered only in guild {}", guild_id);
                     } else {
                         Command::set_global_commands(&ctx.http, builders).await?;
                         log::info!("Sync commands globally");
