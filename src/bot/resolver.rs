@@ -6,8 +6,8 @@
 //!   via a parameterized query — no traversal, no substring surprises, no
 //!   lowest-ID tiebreaks (normalized names are unique per guild).
 //! - [`autocomplete_trophy`]: the user-facing ergonomics of the old fuzzy
-//!   matching live HERE instead — prefix match on the normalized name, at most
-//!   [`MAX_CHOICES`] choices, trophy name shown AND sent as the value.
+//!   matching live HERE instead — normalized prefix and ordered word-prefix
+//!   matches, at most [`MAX_CHOICES`] choices, trophy name shown AND sent as the value.
 //!
 //! Later batches (award, revoke, delete, edit, details) reuse both.
 
@@ -62,8 +62,9 @@ pub async fn resolve_trophy_or_reply(
 }
 
 /// Pure choice filter behind [`autocomplete_trophy`]: keeps the trophies whose
-/// normalized name starts with the normalized partial input, preserving the
-/// caller's ordering, capped at [`MAX_CHOICES`]. An empty partial normalizes
+/// normalized name starts with the normalized partial input, or each typed word
+/// prefixes the corresponding name word. Preserves the caller's ordering and
+/// caps results at [`MAX_CHOICES`]. An empty partial normalizes
 /// to `""` so every trophy matches — the user sees the guild's trophies right
 /// away when the option field is still blank.
 pub fn prefix_choices(names: &[(String, String)], partial: &str) -> Vec<String> {
@@ -72,16 +73,31 @@ pub fn prefix_choices(names: &[(String, String)], partial: &str) -> Vec<String> 
     // whitespace-only partial yields e.g. " " which would match nothing;
     // treat blank input as "show everything" explicitly.
     let needle = if partial.trim().is_empty() { String::new() } else { needle };
+    let words: Vec<String> = partial
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(normalize_name)
+        .collect();
     names
         .iter()
-        .filter(|(_, normalized)| normalized.starts_with(&needle))
+        .filter(|(name, normalized)| {
+            normalized.starts_with(&needle)
+                || (words.len() > 1 && word_prefixes_match(name, &words))
+        })
         .map(|(name, _)| name.clone())
         .take(MAX_CHOICES)
         .collect()
 }
 
-/// Poise autocomplete callback for `trophy` options: prefix match on the
-/// guild's normalized trophy names, alphabetical, max [`MAX_CHOICES`]. The
+fn word_prefixes_match(name: &str, words: &[String]) -> bool {
+    let mut name_words = name.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    words.iter().all(|typed| {
+        name_words.next().is_some_and(|word| normalize_name(word).starts_with(typed))
+    })
+}
+
+/// Poise autocomplete callback for `trophy` options: normalized prefix or
+/// ordered word-prefix match on guild trophy names, alphabetical, max [`MAX_CHOICES`]. The
 /// choice label and value are both the trophy name (names are unique per
 /// guild). Autocomplete cannot report errors to the user, so DB failures are
 /// logged and yield no choices.
@@ -233,6 +249,15 @@ mod tests {
         assert_eq!(prefix_choices(&names, "GOLD-S"), vec!["Gold Star"]);
         assert_eq!(prefix_choices(&names, "silver medal"), vec!["Silver Medal"]);
         assert_eq!(prefix_choices(&names, "medal"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn matches_ordered_word_prefixes_without_matching_other_words() {
+        let names = pairs(&["Mining Ace", "Mining Medal", "Gold Medal", "Medal Mining"]);
+        assert_eq!(prefix_choices(&names, "min med"), vec!["Mining Medal"]);
+        assert_eq!(prefix_choices(&names, "mining medal"), vec!["Mining Medal"]);
+        assert_eq!(prefix_choices(&names, "med min"), vec!["Medal Mining"]);
+        assert_eq!(prefix_choices(&names, "min medal extra"), Vec::<String>::new());
     }
 
     #[test]
