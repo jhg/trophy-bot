@@ -1,8 +1,7 @@
 # Database schema
 
 The nine application tables are defined by SeaORM migrations in `src/migrations/`.
-Normal startup applies pending migrations before connecting to Discord and
-checks the required role trophy tables and award provenance column.
+Normal startup applies pending migrations before connecting to Discord.
 
 SQLite and PostgreSQL share the data model. UUIDv7 IDs and timestamps are generated
 by the application; guild deletion cascades to its child rows. User score is

@@ -9,9 +9,9 @@ pub mod reward_apply;
 pub mod role_trophies;
 pub mod util;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result};
 use sea_orm::DatabaseConnection;
-use sea_orm_migration::{MigratorTrait, SchemaManager};
+use sea_orm_migration::MigratorTrait;
 use serenity::all::{Command, GuildId};
 use serenity::framework::Framework;
 use serenity::prelude::*;
@@ -20,22 +20,10 @@ use crate::cli::Cli;
 use crate::i18n;
 use crate::migrations::Migrator;
 
-async fn prepare_schema(db: &DatabaseConnection) -> Result<()> {
+async fn migrate_database(db: &DatabaseConnection) -> Result<()> {
     Migrator::up(db, None)
         .await
-        .context("applying pending database migrations")?;
-    let schema = SchemaManager::new(db);
-    for table in ["role_trophy_rules", "role_trophy_observations"] {
-        ensure!(
-            schema.has_table(table).await?,
-            "database schema is missing {table} after migrations; check the configured DATABASE_URL and migration history"
-        );
-    }
-    ensure!(
-        schema.has_column("user_trophies", "awarded_at_known").await?,
-        "database schema is missing user_trophies.awarded_at_known after migrations; check the configured DATABASE_URL and migration history"
-    );
-    Ok(())
+        .context("applying pending database migrations")
 }
 
 /// Shared state available to every command invocation (`ctx.data()`).
@@ -99,7 +87,7 @@ impl Bot {
         let test_guild_id = args.test_guild_id.map(GuildId::from);
 
         let db = sea_orm::Database::connect(&args.database_url).await?;
-        prepare_schema(&db).await?;
+        migrate_database(&db).await?;
         log::info!("Database schema ready");
 
         let (panel_signal, panel_signals) = panel_updater::signal_channel();
@@ -484,8 +472,8 @@ mod tests {
         .await
         .unwrap();
 
-        prepare_schema(&db).await.unwrap();
-        prepare_schema(&db).await.unwrap();
+        migrate_database(&db).await.unwrap();
+        migrate_database(&db).await.unwrap();
         assert!(
             crate::entities::guilds::Entity::find_by_id(42)
                 .one(&db)
@@ -494,21 +482,6 @@ mod tests {
                 .is_some()
         );
         assert!(Migrator::get_pending_migrations(&db).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn startup_rejects_schema_drift_even_if_migrations_are_recorded() {
-        let db = crate::domain::test_support::fresh_db().await;
-        SchemaManager::new(&db)
-            .drop_table(
-                sea_orm::sea_query::Table::drop()
-                    .table("role_trophy_observations")
-                    .to_owned(),
-            )
-            .await
-            .unwrap();
-        let error = prepare_schema(&db).await.unwrap_err().to_string();
-        assert!(error.contains("role_trophy_observations"), "{error}");
     }
 
     #[test]

@@ -41,9 +41,8 @@ code.
 - `cargo run` starts the bot. Set `DISCORD_TOKEN`, `DISCORD_BOT_ID`, and
   `DATABASE_URL` through the environment or `.env`; `TEST_GUILD_ID`, shard
   options, and `--debug` are available for development.
-- Normal bot startup applies pending migrations before connecting to Discord
-  and exits if the required schema is still incomplete. `cargo run -- up`
-  also applies pending migrations explicitly; `status`, `down`, `fresh`,
+- Normal bot startup applies pending SeaORM migrations before connecting to
+  Discord. `cargo run -- up` also applies them explicitly; `status`, `down`, `fresh`,
   `refresh`, and `reset` are separate subcommands. `fresh` drops all tables;
   check `DATABASE_URL` before running a destructive migration command. The
   URL scheme selects `sqlite://` or `postgres://`.
