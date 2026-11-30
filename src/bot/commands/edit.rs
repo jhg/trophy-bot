@@ -32,9 +32,7 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::bot::commands::create::{
-    CreateError, Dedication, dedication_columns, parse_dedication, validate_fields,
-};
+use crate::bot::commands::create::{CreateError, resolve_dedication, validate_fields};
 use crate::bot::{Context, Error, images, resolver, util};
 use crate::domain::normalize::normalize_name;
 use crate::entities::trophies;
@@ -289,36 +287,6 @@ pub(crate) async fn apply_edit(
     }
 }
 
-/// Resolves the raw dedication option: the legacy `"-"` sentinel clears it;
-/// a mention/snowflake becomes a user dedication with a display-name
-/// snapshot; an UNRESOLVABLE mention/snowflake falls back to a text
-/// dedication with the raw input; anything else is plain text — all exactly
-/// the `/create` semantics (see `create::dedication_columns`).
-async fn resolve_dedication(ctx: &Context<'_>, raw: &str) -> (Option<i64>, Option<String>) {
-    if raw.trim() == CLEAR_DEDICATION {
-        return (None, None);
-    }
-    let parsed = parse_dedication(raw);
-    let fetched = match parsed {
-        Dedication::User(id) => {
-            match serenity::UserId::new(id)
-                .to_user(ctx.serenity_context())
-                .await
-            {
-                Ok(user) => Some(user.name.clone()),
-                Err(err) => {
-                    log::debug!(
-                        "could not resolve dedication user {id}, storing the raw text instead: {err}"
-                    );
-                    None
-                }
-            }
-        }
-        Dedication::Text(_) => None,
-    };
-    dedication_columns(raw, parsed, fetched)
-}
-
 /// Temp name a replacement image is downloaded under before the DB update.
 /// Derived from the final `{guild_id}_{trophy_uuid}.{ext}` name, so it never
 /// collides with any stored filename (stored names never end in `.tmp`).
@@ -450,7 +418,8 @@ pub async fn edit(
 
     let dedication_pair = match dedication.as_deref() {
         None => None,
-        Some(raw) => Some(resolve_dedication(&ctx, raw).await),
+        Some(raw) if raw.trim() == CLEAR_DEDICATION => Some((None, None)),
+        Some(raw) => Some(resolve_dedication(&ctx, Some(raw)).await),
     };
 
     let request = EditRequest {

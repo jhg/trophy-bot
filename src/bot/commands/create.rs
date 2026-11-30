@@ -311,7 +311,10 @@ pub(crate) fn dedication_columns(
 /// legacy stored the username at creation time so display mode 1 still works
 /// after the user leaves (F36 consumer); an unresolvable user falls back to
 /// a text dedication (see [`dedication_columns`]).
-async fn resolve_dedication(ctx: &Context<'_>, raw: Option<&str>) -> (Option<i64>, Option<String>) {
+pub(crate) async fn resolve_dedication(
+    ctx: &Context<'_>,
+    raw: Option<&str>,
+) -> (Option<i64>, Option<String>) {
     let Some(raw) = raw else {
         return (None, None);
     };
