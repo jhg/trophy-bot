@@ -100,3 +100,10 @@ It'll continue development of new features and improvements, and maintenance for
 * What about the [privacy policy](./PRIVACY.md)?
   * Will continue to be same as the original bot for [Jesus' hosted version](https://github.com/jhg).
   * Self-hosted versions or forks are exempt from these terms.
+
+## License
+
+This project is licensed under the ["GNU General Public License v3.0"](LICENSE), with additional author attribution terms under Section 7(b).
+
+See ["NOTICE"](NOTICE) for the applicable author attribution requirements.
+
