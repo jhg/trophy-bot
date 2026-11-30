@@ -63,6 +63,7 @@ pub(crate) async fn insert_awards<C: TransactionTrait + ConnectionTrait>(
     user_trophies::Entity::insert_many(rows)
         .exec_without_returning(&txn)
         .await?;
+    crate::bot::trophy_roles::record_grants(&txn, guild_id, user_id, &[trophy_id], now).await?;
     txn.commit().await?;
     Ok(())
 }
@@ -163,6 +164,7 @@ mod tests {
     use crate::domain::queries;
     use crate::domain::test_support::{fresh_db, insert_guild, now};
     use crate::entities::trophies;
+    use crate::entities::{trophy_role_grants, trophy_role_rules};
 
     // --- count validation (F8) ---
 
@@ -227,6 +229,40 @@ mod tests {
             assert_eq!(row.trophy_id, trophy);
             assert_eq!(row.awarded_by, Some(42), "F9: awarded_by recorded");
         }
+    }
+
+    #[tokio::test]
+    async fn new_awards_record_permanent_grants_for_every_linked_role() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        let trophy = insert_trophy(&db, 1, 10).await;
+        for role_id in [90, 91] {
+            trophy_role_rules::ActiveModel {
+                id: Set(Uuid::now_v7()),
+                guild_id: Set(1),
+                trophy_id: Set(trophy),
+                role_id: Set(role_id),
+                created_at: Set(now()),
+                updated_at: Set(now()),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        insert_awards(&db, 1, 7, trophy, 3, 42).await.unwrap();
+
+        let grants = trophy_role_grants::Entity::find()
+            .filter(trophy_role_grants::Column::GuildId.eq(1))
+            .filter(trophy_role_grants::Column::UserId.eq(7))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(grants.len(), 2, "multiple copies grant each linked role once");
+        assert_eq!(
+            grants.iter().map(|grant| grant.role_id).collect::<std::collections::BTreeSet<_>>(),
+            [90, 91].into_iter().collect()
+        );
     }
 
     #[tokio::test]

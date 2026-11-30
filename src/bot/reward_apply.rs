@@ -5,9 +5,8 @@
 //! Administrator guilds, where its unhandled rejections crashed the process):
 //! - the user's score is RECOMPUTED from the database (ADR 0006), never read
 //!   from a stored counter;
-//! - the target role set comes from the pure `domain::rewards::target_roles`
-//!   plus the guild's `stack_roles` setting — ONE final set per user, so the
-//!   legacy add-then-remove ordering hazard (F22) cannot occur;
+//! - the target role set combines score rewards with permanent trophy role
+//!   grants, so score reconciliation cannot remove a trophy-granted role;
 //! - the diff against the member's current roles only ever touches configured
 //!   reward roles — unrelated roles are never removed;
 //! - every Discord call is AWAITED; hierarchy violations, managed roles and
@@ -25,13 +24,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 
 use poise::serenity_prelude as serenity;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::bot::Context;
 use crate::domain::rewards::{target_roles, StackMode};
 use crate::domain::settings::{get_setting, Setting};
 use crate::domain::queries;
-use crate::entities::role_rewards;
+use crate::entities::{role_rewards, trophy_role_grants};
 
 /// The role additions and removals needed to move a member onto the target
 /// reward set. Only configured reward roles ever appear in `remove`.
@@ -137,8 +136,8 @@ pub fn filter_assignable(
 
 /// DB half of the engine, kept `ConnectionTrait`-generic for tests: the
 /// user's recomputed score is turned into `(target, configured)` role-id
-/// sets. `None` when the guild has no reward roles configured (nothing to
-/// apply, nothing to remove).
+/// sets. `None` when the user has neither score rewards nor permanent trophy
+/// role grants.
 pub async fn target_for_user(
     db: &impl sea_orm::ConnectionTrait,
     guild_id: i64,
@@ -151,13 +150,28 @@ pub async fn target_for_user(
         .into_iter()
         .map(|row| (row.role_id, i64::from(row.requirement)))
         .collect();
-    if rewards.is_empty() {
+    let mut target = if rewards.is_empty() {
+        Vec::new()
+    } else {
+        let score = queries::user_score(db, guild_id, user_id).await?;
+        let stack = StackMode::from_setting(get_setting(db, guild_id, Setting::StackRoles).await?);
+        target_roles(score, &rewards, stack)
+    };
+    let permanent: Vec<i64> = trophy_role_grants::Entity::find()
+        .select_only()
+        .column(trophy_role_grants::Column::RoleId)
+        .filter(trophy_role_grants::Column::GuildId.eq(guild_id))
+        .filter(trophy_role_grants::Column::UserId.eq(user_id))
+        .distinct()
+        .into_tuple()
+        .all(db)
+        .await?;
+    if rewards.is_empty() && permanent.is_empty() {
         return Ok(None);
     }
-
-    let score = queries::user_score(db, guild_id, user_id).await?;
-    let stack = StackMode::from_setting(get_setting(db, guild_id, Setting::StackRoles).await?);
-    let target = target_roles(score, &rewards, stack);
+    target.extend(permanent);
+    target.sort_unstable();
+    target.dedup();
     let configured = rewards.into_iter().map(|(role_id, _)| role_id).collect();
     Ok(Some((target, configured)))
 }
@@ -279,11 +293,39 @@ pub async fn apply_rewards_via(
     }
 
     for role_id in add {
+        if let Err(err) =
+            crate::bot::role_trophies::mark_trophy_grant_observed(db, gid, uid, role_id, true).await
+        {
+            log::error!(
+                "failed to record trophy role acquisition for role {role_id} (guild={gid}, user={uid}): {err:#}"
+            );
+        }
         if let Err(err) = member
             .add_role(cache_http.http(), serenity::RoleId::new(role_id as u64))
             .await
         {
             log::error!("failed to add reward role {role_id} to user {uid} in guild {gid}: {err}");
+            let role_is_present = guild_id
+                .member(cache_http, user_id)
+                .await
+                .is_ok_and(|current| current.roles.iter().any(|role| role.get() as i64 == role_id));
+            if let Err(rollback_err) =
+                crate::bot::role_trophies::mark_trophy_grant_observed(db, gid, uid, role_id, false)
+                    .await
+            {
+                log::error!(
+                    "failed to clear pending trophy role observation for role {role_id} (guild={gid}, user={uid}): {rollback_err:#}"
+                );
+            }
+            if role_is_present
+                && let Err(reconcile_err) =
+                    crate::bot::role_trophies::mark_trophy_grant_observed(db, gid, uid, role_id, true)
+                        .await
+            {
+                log::error!(
+                    "failed to record confirmed trophy role {role_id} (guild={gid}, user={uid}): {reconcile_err:#}"
+                );
+            }
         }
     }
     for role_id in remove {
@@ -307,7 +349,7 @@ mod tests {
 
     use crate::domain::normalize::normalize_name;
     use crate::domain::test_support::{fresh_db, insert_guild, now};
-    use crate::entities::{trophies, user_trophies};
+    use crate::entities::{trophies, trophy_role_grants, user_trophies};
 
     fn meta(position: u16) -> RoleMeta {
         RoleMeta { position, managed: false }
@@ -539,6 +581,31 @@ mod tests {
         let db = fresh_db().await;
         insert_guild(&db, 1).await;
         assert_eq!(target_for_user(&db, 1, 7).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn permanent_trophy_roles_are_targets_without_score_rewards() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        for (role_id, trophy_id) in [(77, Uuid::now_v7()), (78, Uuid::now_v7())] {
+            trophy_role_grants::ActiveModel {
+                guild_id: Set(1),
+                user_id: Set(7),
+                role_id: Set(role_id),
+                trophy_id: Set(trophy_id),
+                granted_at: Set(now()),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        let (target, score_managed) = target_for_user(&db, 1, 7).await.unwrap().unwrap();
+        assert_eq!(target, vec![77, 78]);
+        assert!(score_managed.is_empty());
+        let plan = plan_changes(&[], &score_managed, &target);
+        assert_eq!(plan.add, vec![77, 78]);
+        assert!(plan.remove.is_empty());
     }
 
     #[tokio::test]

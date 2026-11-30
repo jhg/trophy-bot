@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use anyhow::Result;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect, Set,
     TransactionTrait,
 };
 use serenity::all::{Context, FullEvent};
@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use crate::bot::{Data, reward_apply};
 use crate::entities::{
-    role_trophy_observations as observations, role_trophy_rules as rules, user_trophies,
+    role_trophy_observations as observations, role_trophy_rules as rules,
+    trophy_role_grants as grants, user_trophies,
 };
 
 /// The first observation of a held role counts as acquisition. A subsequent
@@ -29,7 +30,7 @@ pub(crate) fn should_award(previous: Option<(bool, bool)>, present: bool, repeat
 
 pub async fn handle_event(ctx: &Context, event: &FullEvent, data: &Data) -> Result<()> {
     let no_roles = Vec::new();
-    let (guild, user, roles, previous) = match event {
+    let (guild, user, roles, previous, member_added) = match event {
         FullEvent::GuildMemberUpdate {
             event,
             old_if_available,
@@ -39,15 +40,17 @@ pub async fn handle_event(ctx: &Context, event: &FullEvent, data: &Data) -> Resu
             event.user.id,
             &event.roles,
             old_if_available.as_ref().map(|m| m.roles.as_slice()),
+            false,
         ),
         FullEvent::GuildMemberAddition { new_member } => (
             new_member.guild_id,
             new_member.user.id,
             &new_member.roles,
             None,
+            true,
         ),
         FullEvent::GuildMemberRemoval { guild_id, user, .. } => {
-            (*guild_id, user.id, &no_roles, None)
+            (*guild_id, user.id, &no_roles, None, false)
         }
         _ => return Ok(()),
     };
@@ -64,16 +67,16 @@ pub async fn handle_event(ctx: &Context, event: &FullEvent, data: &Data) -> Resu
         .filter(rules::Column::GuildId.eq(guild_id))
         .all(&data.db)
         .await?;
-    if matching.is_empty() {
+    if matching.is_empty() && !member_added {
         return Ok(());
     }
-    let observed: HashSet<Uuid> = observations::Entity::find()
+    let observed: std::collections::HashMap<Uuid, bool> = observations::Entity::find()
         .filter(observations::Column::RuleId.is_in(matching.iter().map(|rule| rule.id)))
         .filter(observations::Column::UserId.eq(user_id))
         .all(&data.db)
         .await?
         .into_iter()
-        .map(|row| row.rule_id)
+        .map(|row| (row.rule_id, row.has_role))
         .collect();
     let mut awarded = false;
     for rule in matching {
@@ -81,14 +84,23 @@ pub async fn handle_event(ctx: &Context, event: &FullEvent, data: &Data) -> Resu
         let old = previously_held
             .as_ref()
             .map(|roles| roles.contains(&rule.role_id));
-        if !present && !observed.contains(&rule.id) && old != Some(true) {
+        if !present && !observed.contains_key(&rule.id) && old != Some(true) {
+            continue;
+        }
+        // Ignore unchanged older snapshots that could otherwise undo a role
+        // grant the bot recorded just before its Discord role request.
+        if old == Some(present)
+            && observed
+                .get(&rule.id)
+                .is_some_and(|observed_present| *observed_present != present)
+        {
             continue;
         }
         if observe_ordered(&data.db, &rule, user_id, present, old).await? {
             awarded = true;
         }
     }
-    if awarded {
+    if awarded || member_added {
         data.panel_signal.notify(guild_id);
         if let Err(err) = reward_apply::apply_rewards_via(
             &data.db,
@@ -115,6 +127,19 @@ async fn observe_ordered(
     present: bool,
     previous: Option<bool>,
 ) -> Result<bool> {
+    if present {
+        let row = observations::Entity::find()
+            .filter(observations::Column::RuleId.eq(rule.id))
+            .filter(observations::Column::UserId.eq(user_id))
+            .one(db)
+            .await?;
+        if row
+            .as_ref()
+            .is_some_and(|row| row.has_role && row.trophy_grant)
+        {
+            return Ok(false);
+        }
+    }
     if let Some(previous) = previous
         && previous != present
     {
@@ -149,6 +174,74 @@ async fn observe_ordered(
     observe(db, rule, user_id, present).await
 }
 
+/// Record the causal role presence before making the Discord API call. If the
+/// request fails, the caller clears it; a matching Gateway update then skips
+/// only the trophy that granted this role.
+pub(crate) async fn mark_trophy_grant_observed(
+    db: &DatabaseConnection,
+    guild_id: i64,
+    user_id: i64,
+    role_id: i64,
+    present: bool,
+) -> Result<()> {
+    let source_trophies: Vec<Uuid> = grants::Entity::find()
+        .select_only()
+        .column(grants::Column::TrophyId)
+        .filter(grants::Column::GuildId.eq(guild_id))
+        .filter(grants::Column::UserId.eq(user_id))
+        .filter(grants::Column::RoleId.eq(role_id))
+        .distinct()
+        .into_tuple()
+        .all(db)
+        .await?;
+    if source_trophies.is_empty() {
+        return Ok(());
+    }
+    let matching = rules::Entity::find()
+        .filter(rules::Column::GuildId.eq(guild_id))
+        .filter(rules::Column::RoleId.eq(role_id))
+        .filter(rules::Column::TrophyId.is_in(source_trophies))
+        .all(db)
+        .await?;
+    if matching.is_empty() {
+        return Ok(());
+    }
+
+    let txn = db.begin().await?;
+    let now = chrono::Utc::now().naive_utc();
+    for rule in matching {
+        let existing = observations::Entity::find()
+            .filter(observations::Column::RuleId.eq(rule.id))
+            .filter(observations::Column::UserId.eq(user_id))
+            .one(&txn)
+            .await?;
+        if existing.is_some() {
+            observations::Entity::update_many()
+                .col_expr(observations::Column::HasRole, present.into())
+                .col_expr(observations::Column::TrophyGrant, present.into())
+                .col_expr(observations::Column::UpdatedAt, now.into())
+                .filter(observations::Column::RuleId.eq(rule.id))
+                .filter(observations::Column::UserId.eq(user_id))
+                .exec(&txn)
+                .await?;
+        } else if present {
+            observations::ActiveModel {
+                rule_id: Set(rule.id),
+                user_id: Set(user_id),
+                has_role: Set(true),
+                ever_awarded: Set(false),
+                trophy_grant: Set(true),
+                created_at: Set(now),
+                updated_at: Set(now),
+            }
+            .insert(&txn)
+            .await?;
+        }
+    }
+    txn.commit().await?;
+    Ok(())
+}
+
 async fn observe(
     db: &DatabaseConnection,
     rule: &rules::Model,
@@ -174,6 +267,7 @@ async fn observe(
         user_id: Set(user_id),
         has_role: Set(present),
         ever_awarded: Set(present),
+        trophy_grant: Set(false),
         created_at: Set(now),
         updated_at: Set(now),
     };
@@ -226,6 +320,7 @@ async fn observe_existing(
     let now = chrono::Utc::now().naive_utc();
     let updated = observations::Entity::update_many()
         .col_expr(observations::Column::HasRole, present.into())
+        .col_expr(observations::Column::TrophyGrant, false.into())
         .col_expr(
             observations::Column::EverAwarded,
             (row.ever_awarded || award).into(),
@@ -267,6 +362,14 @@ async fn insert_award(
     }
     .insert(txn)
     .await?;
+    crate::bot::trophy_roles::record_grants(
+        txn,
+        rule.guild_id,
+        user_id,
+        &[rule.trophy_id],
+        now,
+    )
+    .await?;
     Ok(())
 }
 
@@ -275,7 +378,8 @@ mod tests {
     use super::should_award;
     use super::*;
     use crate::domain::test_support::{fresh_db, insert_guild, now};
-    use crate::entities::trophies;
+    use crate::entities::{trophies, trophy_role_rules};
+    use sea_orm::PaginatorTrait;
     #[test]
     fn awards_only_on_first_presence_or_observed_reacquisition() {
         assert!(should_award(None, true, false));
@@ -344,5 +448,86 @@ mod tests {
         }
         let awards = user_trophies::Entity::find().all(&db).await.unwrap();
         assert_eq!(awards.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn trophy_granted_role_does_not_award_its_source_trophy_back() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        let trophy_id = Uuid::now_v7();
+        trophies::ActiveModel {
+            id: Set(trophy_id),
+            guild_id: Set(1),
+            legacy_id: Set(None),
+            creator_user_id: Set(None),
+            name: Set("Loop guard".into()),
+            normalized_name: Set("loopguard".into()),
+            description: Set(String::new()),
+            emoji: Set("🏆".into()),
+            value: Set(1),
+            image: Set(None),
+            dedication_user_id: Set(None),
+            dedication_text: Set(None),
+            details: Set(String::new()),
+            signed: Set(false),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let rule = rules::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(1),
+            role_id: Set(10),
+            trophy_id: Set(trophy_id),
+            repeat: Set(false),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        trophy_role_rules::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(1),
+            trophy_id: Set(trophy_id),
+            role_id: Set(10),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let txn = db.begin().await.unwrap();
+        insert_award(&txn, &rule, 7, now()).await.unwrap();
+        txn.commit().await.unwrap();
+
+        mark_trophy_grant_observed(&db, 1, 7, 10, true)
+            .await
+            .unwrap();
+        assert!(!observe_ordered(&db, &rule, 7, true, Some(false))
+            .await
+            .unwrap());
+        let row = observations::Entity::find_by_id((rule.id, 7))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(row.has_role);
+        assert!(row.trophy_grant);
+        assert!(!row.ever_awarded);
+        assert_eq!(user_trophies::Entity::find().count(&db).await.unwrap(), 1);
+
+        assert!(!observe(&db, &rule, 7, false).await.unwrap());
+        let lost = observations::Entity::find_by_id((rule.id, 7))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!lost.has_role);
+        assert!(!lost.trophy_grant);
+        assert!(observe(&db, &rule, 7, true).await.unwrap());
+        assert_eq!(user_trophies::Entity::find().count(&db).await.unwrap(), 2);
     }
 }

@@ -76,7 +76,8 @@ pub async fn clear(
 
     // §2: awaited, idempotent, errors logged — an engine failure after the
     // committed clear must not turn the already-sent success into an error.
-    // Score is now 0, so the engine strips every reward role.
+    // Score is now 0, so score-threshold roles may be removed. Permanent
+    // trophy role grants remain part of the target set.
     if let Err(err) = reward_apply::apply_rewards(&ctx, guild_id, user.id).await {
         log::error!(
             "reward application failed after /clear (guild={}, user={}): {err:#}",

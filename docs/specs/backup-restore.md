@@ -1,7 +1,7 @@
 # Backup and restore
 
 `backup` creates a portable `.tar.zst` archive containing a versioned manifest,
-JSONL rows for the nine bot tables, referenced files from
+JSONL rows for the eleven bot tables, referenced files from
 `IMAGES_DIR/<server_id>/<filename>`, and `.env`. Restore runs the required
 SeaORM migrations before importing rows; it does not import
 `seaql_migrations` as data. The archive contains credentials, so restrict

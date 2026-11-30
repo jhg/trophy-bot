@@ -29,6 +29,7 @@ mod ping;
 pub(crate) mod revoke;
 pub(crate) mod rewards;
 mod role_trophies;
+mod trophy_roles;
 mod settings;
 pub(crate) mod show;
 // `pub(crate)` so the framework's `post_command` hook (src/bot/mod.rs) can
@@ -71,6 +72,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         settings::settings(),
         rewards::rewards(),
         role_trophies::role_trophies(),
+        trophy_roles::trophy_roles(),
         panel::panel(),
         export::export(),
     ]
@@ -92,9 +94,9 @@ mod tests {
     }
 
     #[test]
-    fn registers_all_26_commands() {
+    fn registers_all_27_commands() {
         let commands = all();
-        assert_eq!(commands.len(), 26);
+        assert_eq!(commands.len(), 27);
 
         let expected = [
             "ping",
@@ -121,6 +123,7 @@ mod tests {
             "settings",
             "rewards",
             "role-trophies",
+            "trophy-roles",
             "panel",
             "export",
         ];

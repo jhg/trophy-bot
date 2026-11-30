@@ -6,6 +6,19 @@ as a score reward in `/rewards` cannot be used as a trigger.
 Both add commands serialize their checks and inserts per server, including
 when separate bot processes use the same database.
 
+`/trophy-roles add trophy role`, `list`, and `remove` configure the reverse
+mapping. Both directions may use the same role; exact duplicate links are
+rejected. Trophy-to-role rules allow up to 200 links per server. A newly
+awarded trophy records a permanent role grant. Removing the rule, revoking or
+clearing the trophy, or deleting the trophy does not remove an existing grant.
+Rules apply to future awards only; adding one does not scan existing recipients.
+
+When applying a trophy-granted role, the bot records a matching role-to-same-
+trophy rule as already observed. This prevents a direct reciprocal rule from
+awarding the source trophy again. Other trophy rules on that role still run.
+Role assignment is idempotent: roles already held are not added again, so
+indirect chains stop when they reach roles the member already has.
+
 The default `once` mode awards one copy per user per rule. `on-reacquire`
 awards again when the bot observes the user without the role and later with it.
 The first observation with the role counts as an acquisition, including for

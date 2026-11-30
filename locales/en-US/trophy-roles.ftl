@@ -1,0 +1,10 @@
+trophy-roles-added = Saved: **{ $trophy }** now grants { $role } on future awards.
+trophy-roles-duplicate = This trophy and role are already linked.
+trophy-roles-limit = This server already has the maximum of { $max } trophy-to-role rules.
+trophy-roles-title = Trophy roles
+trophy-roles-entry = **{ $trophy }** → { $role }
+trophy-roles-empty = No trophy-to-role rules yet.
+trophy-roles-page = Page { $page } of { $last }
+trophy-roles-invalid-role = Enter a role mention or numeric role ID.
+trophy-roles-not-found = That rule does not exist.
+trophy-roles-removed = Rule removed. Roles already granted are kept.

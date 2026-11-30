@@ -1,6 +1,6 @@
 # Database schema
 
-The nine application tables are defined by SeaORM migrations in `src/migrations/`.
+The eleven application tables are defined by SeaORM migrations in `src/migrations/`.
 Normal startup applies pending migrations before connecting to Discord.
 
 SQLite and PostgreSQL share the data model. UUIDv7 IDs and timestamps are generated
@@ -90,8 +90,18 @@ the app limits new rewards to 20 per guild and rejects duplicate requirements.
 `role_trophy_rules` links a server role to a trophy and stores whether awards
 repeat after an observed loss and reacquisition. `(guild_id, role_id,
 trophy_id)` is unique. `role_trophy_observations` stores the last observed role
-state and whether it was ever awarded for each `(rule_id, user_id)` primary key.
+state, whether it was ever awarded, and whether its current presence came from
+a trophy-granted role for each `(rule_id, user_id)` primary key.
 Both tables cascade when their parent rule, trophy, or guild is deleted.
+
+## trophy_role_rules and trophy_role_grants
+
+`trophy_role_rules` links trophies to roles, with unique
+`(guild_id, trophy_id, role_id)` links and indexes for both lookup directions.
+`trophy_role_grants` records permanent role entitlements per
+`(guild_id, user_id, role_id, trophy_id)`. It deliberately has no trophy
+foreign key: revoking or deleting a trophy, or removing its rule, must not
+remove roles already granted. Both tables cascade with guild deletion.
 
 ## leaderboard_panels
 

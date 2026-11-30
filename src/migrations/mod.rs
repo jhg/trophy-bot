@@ -7,6 +7,7 @@ use sea_orm_migration::prelude::*;
 mod m20260708_000001_initial_schema;
 mod m20261130_000001_role_trophies;
 mod m20261130_000002_trophy_metadata;
+mod m20261130_000003_trophy_roles;
 
 pub struct Migrator;
 
@@ -17,6 +18,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260708_000001_initial_schema::Migration),
             Box::new(m20261130_000001_role_trophies::Migration),
             Box::new(m20261130_000002_trophy_metadata::Migration),
+            Box::new(m20261130_000003_trophy_roles::Migration),
         ]
     }
 }
@@ -172,8 +174,8 @@ mod tests {
 
     use crate::domain::test_support::{fresh_db, now};
     use crate::entities::{
-        bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies,
-        user_trophies,
+        bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards,
+        role_trophy_observations, role_trophy_rules, trophies, user_trophies,
     };
     use crate::migrations::{MigrateSubcommands, Migrator, run_schema_command};
 
@@ -220,6 +222,52 @@ mod tests {
         Migrator::up(&db, None).await.unwrap();
         assert!(user_trophies::Entity::find_by_id(manual_id).one(&db).await.unwrap().unwrap().awarded_at_known);
         assert!(!user_trophies::Entity::find_by_id(unknown_id).one(&db).await.unwrap().unwrap().awarded_at_known);
+    }
+
+    #[tokio::test]
+    async fn new_trophy_role_migration_preserves_old_observations() {
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1).sqlx_logging(false);
+        let db = Database::connect(options).await.unwrap();
+        Migrator::up(&db, Some(2)).await.unwrap();
+        insert_guild(&db, 1).await;
+        let trophy = trophy_active_model(1, "Role grant", "rolegrant")
+            .insert(&db)
+            .await
+            .unwrap();
+        let rule = role_trophy_rules::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(1),
+            role_id: Set(10),
+            trophy_id: Set(trophy.id),
+            repeat: Set(false),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        // Insert using only columns present before migration 000003. The current
+        // entity includes `trophy_grant`, which does not exist in schema v2.
+        let created_at = now();
+        let updated_at = now();
+        db.execute_unprepared(&format!(
+            "INSERT INTO role_trophy_observations (rule_id, user_id, has_role, ever_awarded, created_at, updated_at) SELECT id, 7, 1, 1, '{}', '{}' FROM role_trophy_rules LIMIT 1",
+            created_at, updated_at
+        ))
+        .await
+        .unwrap();
+
+        Migrator::up(&db, None).await.unwrap();
+
+        let observation = role_trophy_observations::Entity::find_by_id((rule.id, 7))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(observation.has_role);
+        assert!(observation.ever_awarded);
+        assert!(!observation.trophy_grant);
     }
 
     fn trophy_active_model(

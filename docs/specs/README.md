@@ -1,19 +1,19 @@
 # Command index
 
-The Rust bot registers these 26 top-level slash commands:
+The Rust bot registers these 27 top-level slash commands:
 
 | Area | Commands | Legacy behavior reference |
 |---|---|---|
 | Utility | `/about`, `/forgetme`, `/help`, `/imsafe`, `/invite`, `/ping`, `/stats`, `/suggest`, `/support` | [Utility spec](commands-utility.md) |
 | Trophy management | `/create`, `/edit`, `/delete`, `/award`, `/revoke`, `/clear`, `/details` | [Management spec](commands-trophy-management.md) |
 | User | `/leaderboard`, `/show`, `/trophies`, `/holders` | [User spec](commands-user.md) |
-| Server administration | `/export`, `/panel`, `/permissions`, `/rewards`, `/role-trophies`, `/settings` | [Admin spec](commands-admin.md) |
+| Server administration | `/export`, `/panel`, `/permissions`, `/rewards`, `/role-trophies`, `/trophy-roles`, `/settings` | [Admin spec](commands-admin.md) |
 
-`/holders` and `/role-trophies` are new in Rust. `/imsafe` and `/permissions` remain as compatibility
+`/holders`, `/role-trophies`, and `/trophy-roles` are new in Rust. `/imsafe` and `/permissions` remain as compatibility
 notices; the old custom permission system is retired. Node's `/language` and
 `/trophystats` were never functional and are absent.
 
-The new command is described in [Role-triggered trophies](role-trophies.md).
+The role automation commands are described in [Role-triggered trophies](role-trophies.md).
 
 The linked command specs and [core behavior spec](core-behaviors.md) describe
 **Node behavior**, including its bugs. See [Rust behavior changes](rust-parity-plan.md)

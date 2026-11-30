@@ -11,6 +11,9 @@ See [Rust behavior](rust-parity-plan.md) for current fixes.
 | `/rewards add/remove/clear/list` | Threshold role rules are sorted by requirement. The add limit permits 21 despite a documented limit of 20; duplicate role IDs can be added. A deleted role cannot be selected for removal. Hierarchy checks are broken. Role application usually aborts under discord.js v14, except when the bot has Administrator (`rewards.js`, `globals.js:169-235`). |
 | `/settings set/list` | Five settings stored as numeric choices. Set accepts a 1-based number or a first-matching substring; omitted value resets to the default. An unknown setting ID can crash if sent outside Discord's normal choices (`settings.js`, `globals.js:52-103`). |
 
+The Rust-only `/role-trophies` and `/trophy-roles` commands are documented in
+[Role-triggered trophies](role-trophies.md).
+
 Legacy setting defaults are `dedication_display=2`, `stack_roles=1`,
 `hide_unused_trophies=1`, `hide_quit_users=0`, and `leaderboard_format=0`.
 The Rust schema keeps these defaults; see [schema](schema.md).

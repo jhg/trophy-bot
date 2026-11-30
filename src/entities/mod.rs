@@ -14,4 +14,6 @@ pub mod role_rewards;
 pub mod role_trophy_observations;
 pub mod role_trophy_rules;
 pub mod trophies;
+pub mod trophy_role_grants;
+pub mod trophy_role_rules;
 pub mod user_trophies;

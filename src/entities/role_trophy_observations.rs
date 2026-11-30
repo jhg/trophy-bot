@@ -9,6 +9,9 @@ pub struct Model {
     pub user_id: i64,
     pub has_role: bool,
     pub ever_awarded: bool,
+    /// True while the current role presence was granted by a linked trophy.
+    #[serde(default)]
+    pub trophy_grant: bool,
     pub created_at: DateTime,
     pub updated_at: DateTime,
 }
