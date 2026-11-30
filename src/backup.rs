@@ -99,21 +99,6 @@ fn schema_version() -> Result<String> {
         .name()
         .to_owned())
 }
-fn old_schema_version() -> Result<String> {
-    Ok(Migrator::migrations()
-        .first()
-        .context("no migrations registered")?
-        .name()
-        .to_owned())
-}
-fn previous_schema_version() -> Result<String> {
-    Ok(Migrator::migrations()
-        .get(1)
-        .context("previous migration missing")?
-        .name()
-        .to_owned())
-}
-
 /// A bounded reader: each call fetches at most one database page.
 struct PagedReader<'a> {
     next: Box<dyn FnMut() -> Result<Option<Vec<u8>>> + 'a>,
@@ -455,14 +440,16 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                 m.format == FORMAT && m.format_version == FORMAT_VERSION,
                 "unsupported backup format"
             );
+            let migrations = Migrator::migrations();
             ensure!(
-                m.schema_version == schema_version()?
-                    || m.schema_version == previous_schema_version()?
-                    || m.schema_version == old_schema_version()?,
+                [migrations.first(), migrations.get(1), migrations.last()]
+                    .into_iter()
+                    .flatten()
+                    .any(|migration| migration.name() == m.schema_version),
                 "unsupported backup schema version: {}",
                 m.schema_version
             );
-            if m.schema_version == old_schema_version()? {
+            if migrations.first().is_some_and(|migration| migration.name() == m.schema_version) {
                 expected_tables = &OLD_TABLES;
             }
             ensure!(
