@@ -6,6 +6,7 @@ use sea_orm_migration::prelude::*;
 
 mod m20260708_000001_initial_schema;
 mod m20261130_000001_role_trophies;
+mod m20261130_000002_trophy_metadata;
 
 pub struct Migrator;
 
@@ -15,6 +16,7 @@ impl MigratorTrait for Migrator {
         vec![
             Box::new(m20260708_000001_initial_schema::Migration),
             Box::new(m20261130_000001_role_trophies::Migration),
+            Box::new(m20261130_000002_trophy_metadata::Migration),
         ]
     }
 }
@@ -187,6 +189,39 @@ mod tests {
         .expect("insert guild")
     }
 
+    #[tokio::test]
+    async fn upgrade_marks_only_identifiable_old_award_dates_as_known() {
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1).sqlx_logging(false);
+        let db = Database::connect(options).await.unwrap();
+        Migrator::up(&db, Some(2)).await.unwrap();
+        insert_guild(&db, 1).await;
+        let trophy = trophy_active_model(1, "Gold", "gold").insert(&db).await.unwrap();
+
+        let insert_old_award = |awarded_by| user_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(1),
+            user_id: Set(2),
+            trophy_id: Set(trophy.id),
+            awarded_by: Set(awarded_by),
+            awarded_at: Set(now()),
+            awarded_at_known: NotSet,
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        };
+        let manual = insert_old_award(Some(3));
+        let unknown = insert_old_award(None);
+        let manual_id = *manual.id.as_ref();
+        let unknown_id = *unknown.id.as_ref();
+        for award in [manual, unknown] {
+            user_trophies::Entity::insert(award).exec_without_returning(&db).await.unwrap();
+        }
+
+        Migrator::up(&db, None).await.unwrap();
+        assert!(user_trophies::Entity::find_by_id(manual_id).one(&db).await.unwrap().unwrap().awarded_at_known);
+        assert!(!user_trophies::Entity::find_by_id(unknown_id).one(&db).await.unwrap().unwrap().awarded_at_known);
+    }
+
     fn trophy_active_model(
         guild_id: i64,
         name: &str,
@@ -251,8 +286,9 @@ mod tests {
             guild_id: Set(guild.id),
             user_id: Set(111_222_333_444_555_666),
             trophy_id: Set(trophy.id),
-            awarded_by: Set(None), // NULL for imported legacy rows
+            awarded_by: Set(None),
             awarded_at: Set(now()),
+            awarded_at_known: Set(true),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
@@ -390,6 +426,7 @@ mod tests {
             trophy_id: Set(trophy_id),
             awarded_by: Set(None),
             awarded_at: Set(now()),
+            awarded_at_known: Set(true),
             created_at: Set(now()),
             updated_at: Set(now()),
         }

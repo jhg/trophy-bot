@@ -851,6 +851,7 @@ mod tests {
             trophy_id: Set(trophy.id),
             awarded_by: Set(None),
             awarded_at: Set(now()),
+            awarded_at_known: Set(true),
             created_at: Set(now()),
             updated_at: Set(now()),
         }

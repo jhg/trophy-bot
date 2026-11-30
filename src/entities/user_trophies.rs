@@ -13,10 +13,13 @@ pub struct Model {
     pub guild_id: i64,
     pub user_id: i64,
     pub trophy_id: Uuid,
-    /// NULL for all imported legacy rows (never tracked); set for new awards.
+    /// NULL for imported legacy rows and automatic awards.
     pub awarded_by: Option<i64>,
     /// Synthetic for imports.
     pub awarded_at: DateTime,
+    /// False for legacy imports, whose awarded_at is only an import timestamp.
+    #[serde(default)]
+    pub awarded_at_known: bool,
     pub created_at: DateTime,
     pub updated_at: DateTime,
 }

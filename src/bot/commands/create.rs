@@ -1,7 +1,7 @@
 //! `/create` — create a new trophy (batch C1).
 //!
 //! Spec: docs/specs/commands-trophy-management.md §/create. Parity fixes:
-//! - F3: EVERYTHING (text limits, value range, capacity, name uniqueness,
+//! - F3: EVERYTHING (text limits, value range, name uniqueness,
 //!   image content-type + 1 MB) is validated before any persistence; the
 //!   image is downloaded first and the row is inserted in one transaction.
 //! - F4: `value` is an integer option, range ±999,999 enforced server-side.
@@ -14,7 +14,7 @@ use poise::serenity_prelude as serenity;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter, Set, TransactionTrait,
+    QueryFilter, Set, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -23,16 +23,12 @@ use crate::domain::normalize::normalize_name;
 use crate::entities::{guilds, trophies};
 use crate::i18n::{self, LanguageIdentifier};
 
-/// Per-guild trophy cap. Kept at the legacy 150 for parity at cutover
-/// (rust-parity-plan §4.5) — a config value now, not a technical ceiling.
-pub(crate) const MAX_TROPHIES_PER_GUILD: u64 = 150;
-
 // Legacy field limits (spec §/create "Validation rules & limits").
-const MAX_NAME_CHARS: usize = 32;
-const MAX_DESCRIPTION_CHARS: usize = 128;
-const MAX_EMOJI_CHARS: usize = 64;
-const MAX_DEDICATION_CHARS: usize = 32;
-const MAX_DETAILS_CHARS: usize = 300;
+const MAX_NAME_CHARS: usize = 50;
+const MAX_DESCRIPTION_CHARS: usize = 4000;
+const MAX_EMOJI_CHARS: usize = 100;
+const MAX_DEDICATION_CHARS: usize = 50;
+const MAX_DETAILS_CHARS: usize = 1000;
 const MAX_VALUE: i32 = 999_999;
 
 // Stored defaults (schema.md; language-independent, kept from legacy).
@@ -54,7 +50,6 @@ pub(crate) enum CreateError {
         max: usize,
     },
     ValueOutOfRange,
-    GuildFull,
     DuplicateName {
         name: String,
     },
@@ -78,11 +73,6 @@ impl CreateError {
                     ("max", i64::from(MAX_VALUE).into()),
                 ],
             ),
-            Self::GuildFull => i18n::t_args(
-                locale,
-                "create-error-guild-full",
-                &[("max", (MAX_TROPHIES_PER_GUILD as i64).into())],
-            ),
             Self::DuplicateName { name } => i18n::t_args(
                 locale,
                 "create-error-duplicate-name",
@@ -93,8 +83,8 @@ impl CreateError {
 }
 
 /// Validates all text fields and the value, in the legacy order (spec step 2):
-/// name → details → description → emoji → value → dedication. Char-counted
-/// (not bytes), matching the legacy JS `.length` intent for user text.
+/// name → details → description → emoji → value → dedication. Limits count
+/// UTF-16 units conservatively so accepted text fits Discord's embeds.
 pub(crate) fn validate_fields(
     name: &str,
     description: Option<&str>,
@@ -103,7 +93,7 @@ pub(crate) fn validate_fields(
     dedication: Option<&str>,
     details: Option<&str>,
 ) -> Result<(), CreateError> {
-    let too_long = |text: Option<&str>, max: usize| text.is_some_and(|t| t.chars().count() > max);
+    let too_long = |text: Option<&str>, max: usize| text.is_some_and(|t| t.encode_utf16().count() > max);
 
     // A blank name would store an empty normalized_name and emit an empty
     // autocomplete choice, which Discord rejects (400) — breaking autocomplete
@@ -206,20 +196,12 @@ pub(crate) async fn precheck(
     guild_id: i64,
     name: &str,
 ) -> anyhow::Result<Option<CreateError>> {
-    let count = trophies::Entity::find()
-        .filter(trophies::Column::GuildId.eq(guild_id))
-        .count(db)
-        .await?;
-    if count >= MAX_TROPHIES_PER_GUILD {
-        return Ok(Some(CreateError::GuildFull));
-    }
-
     let duplicate = trophies::Entity::find()
         .filter(trophies::Column::GuildId.eq(guild_id))
         .filter(trophies::Column::NormalizedName.eq(normalize_name(name)))
-        .count(db)
+        .one(db)
         .await?;
-    if duplicate > 0 {
+    if duplicate.is_some() {
         return Ok(Some(CreateError::DuplicateName {
             name: name.to_string(),
         }));
@@ -312,7 +294,13 @@ pub(crate) fn dedication_columns(
     match parsed {
         Dedication::Text(text) => (None, Some(text)),
         Dedication::User(id) => match fetched_name {
-            Some(name) => (Some(id as i64), Some(name)),
+            Some(name) => (
+                Some(id as i64),
+                Some(name.chars().scan(0, |used, ch| {
+                    *used += ch.len_utf16();
+                    (*used <= MAX_DEDICATION_CHARS).then_some(ch)
+                }).collect()),
+            ),
             None => (None, Some(raw.to_string())),
         },
     }
@@ -360,7 +348,7 @@ pub async fn create(
     ctx: Context<'_>,
     #[description = "The name of the trophy."]
     #[min_length = 1]
-    #[max_length = 32]
+    #[max_length = 50]
     name: String,
     #[description = "Description for the trophy"] description: Option<String>,
     #[description = "An emoji for the trophy, leave blank for default"] emoji: Option<String>,
@@ -595,66 +583,74 @@ mod tests {
     #[test]
     fn field_limits_are_inclusive() {
         let at = |n| "x".repeat(n);
-        assert_eq!(validate_fields(&at(32), None, None, 10, None, None), Ok(()));
+        assert_eq!(validate_fields(&at(50), None, None, 10, None, None), Ok(()));
         assert_eq!(
-            validate_fields(&at(33), None, None, 10, None, None),
+            validate_fields(&at(51), None, None, 10, None, None),
             Err(CreateError::FieldTooLong {
                 field: "name",
-                max: 32
+                max: 50
             })
         );
         assert_eq!(
-            validate_fields("n", Some(&at(128)), None, 10, None, None),
+            validate_fields("n", Some(&at(4000)), None, 10, None, None),
             Ok(())
         );
         assert_eq!(
-            validate_fields("n", Some(&at(129)), None, 10, None, None),
+            validate_fields("n", Some(&at(4001)), None, 10, None, None),
             Err(CreateError::FieldTooLong {
                 field: "description",
-                max: 128
+                max: 4000
             })
         );
+        assert_eq!(validate_fields("n", Some(&"😀".repeat(2000)), None, 10, None, None), Ok(()));
         assert_eq!(
-            validate_fields("n", None, Some(&at(64)), 10, None, None),
+            validate_fields("n", Some(&"😀".repeat(2001)), None, 10, None, None),
+            Err(CreateError::FieldTooLong { field: "description", max: 4000 })
+        );
+        assert_eq!(
+            validate_fields("n", None, Some(&at(100)), 10, None, None),
             Ok(())
         );
         assert_eq!(
-            validate_fields("n", None, Some(&at(65)), 10, None, None),
+            validate_fields("n", None, Some(&at(101)), 10, None, None),
             Err(CreateError::FieldTooLong {
                 field: "emoji",
-                max: 64
+                max: 100
             })
         );
         assert_eq!(
-            validate_fields("n", None, None, 10, Some(&at(32)), None),
+            validate_fields("n", None, None, 10, Some(&at(50)), None),
             Ok(())
         );
         assert_eq!(
-            validate_fields("n", None, None, 10, Some(&at(33)), None),
+            validate_fields("n", None, None, 10, Some(&at(51)), None),
             Err(CreateError::FieldTooLong {
                 field: "dedication",
-                max: 32
+                max: 50
             })
         );
         assert_eq!(
-            validate_fields("n", None, None, 10, None, Some(&at(300))),
+            validate_fields("n", None, None, 10, None, Some(&at(1000))),
             Ok(())
         );
         assert_eq!(
-            validate_fields("n", None, None, 10, None, Some(&at(301))),
+            validate_fields("n", None, None, 10, None, Some(&at(1001))),
             Err(CreateError::FieldTooLong {
                 field: "details",
-                max: 300
+                max: 1000
             })
         );
     }
 
     #[test]
-    fn limits_count_characters_not_bytes() {
-        // 32 multibyte chars must pass (legacy JS counted UTF-16 units, but
-        // chars are the closest server-side equivalent for user text).
-        let name: String = "é".repeat(32);
+    fn limits_count_utf16_units_not_bytes() {
+        let name: String = "é".repeat(50);
         assert_eq!(validate_fields(&name, None, None, 10, None, None), Ok(()));
+        assert_eq!(validate_fields(&"😀".repeat(25), None, None, 10, None, None), Ok(()));
+        assert_eq!(
+            validate_fields(&"😀".repeat(26), None, None, 10, None, None),
+            Err(CreateError::FieldTooLong { field: "name", max: 50 })
+        );
     }
 
     #[test]
@@ -680,19 +676,19 @@ mod tests {
     #[test]
     fn validation_follows_legacy_order() {
         // Legacy order: name before details before description.
-        let long = "x".repeat(500);
+        let long = "x".repeat(1100);
         assert_eq!(
             validate_fields(&long, Some(&long), None, 10, None, Some(&long)),
             Err(CreateError::FieldTooLong {
                 field: "name",
-                max: 32
+                max: 50
             })
         );
         assert_eq!(
             validate_fields("n", Some(&long), None, 10, None, Some(&long)),
             Err(CreateError::FieldTooLong {
                 field: "details",
-                max: 300
+                max: 1000
             })
         );
     }
@@ -753,6 +749,13 @@ mod tests {
     }
 
     #[test]
+    fn resolved_user_name_snapshot_fits_dedication_column() {
+        let raw = "<@123456789012345678>";
+        let (_, text) = dedication_columns(raw, parse_dedication(raw), Some("😀".repeat(32)));
+        assert_eq!(text.unwrap().encode_utf16().count(), MAX_DEDICATION_CHARS);
+    }
+
+    #[test]
     fn unresolvable_user_dedication_falls_back_to_the_raw_text() {
         // Legacy parity (globals.js parseUser): a well-formed but
         // unresolvable mention/snowflake (typo, deleted account) is stored
@@ -796,7 +799,6 @@ mod tests {
             "create-error-emoji-too-long",
             "create-error-dedication-too-long",
             "create-error-value-out-of-range",
-            "create-error-guild-full",
             "create-error-duplicate-name",
             "create-error-image-type",
             "create-error-image-too-large",
@@ -820,12 +822,10 @@ mod tests {
         let locale = i18n::resolve(None);
         let message = CreateError::FieldTooLong {
             field: "name",
-            max: 32,
+            max: 50,
         }
         .message(&locale);
-        assert!(message.contains("32"), "got: {message}");
-        let message = CreateError::GuildFull.message(&locale);
-        assert!(message.contains("150"), "got: {message}");
+        assert!(message.contains("50"), "got: {message}");
         let message = CreateError::DuplicateName {
             name: "Gold".into(),
         }
@@ -962,30 +962,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn precheck_enforces_the_guild_capacity() {
+    async fn creation_is_not_capped_at_the_legacy_guild_limit() {
         let db = fresh_db().await;
-        for i in 0..MAX_TROPHIES_PER_GUILD {
+        for i in 0..150 {
             insert_trophy(&db, new_trophy(1, &format!("Trophy {i}")))
                 .await
                 .unwrap()
                 .unwrap();
         }
-
-        assert_eq!(
-            precheck(&db, 1, "One More").await.unwrap(),
-            Some(CreateError::GuildFull)
-        );
-        // Capacity is checked before duplicates (legacy order) and per guild.
-        assert_eq!(
-            precheck(&db, 1, "Trophy 0").await.unwrap(),
-            Some(CreateError::GuildFull)
-        );
-        assert_eq!(precheck(&db, 2, "One More").await.unwrap(), None);
+        assert_eq!(precheck(&db, 1, "Trophy 150").await.unwrap(), None);
+        assert!(insert_trophy(&db, new_trophy(1, "Trophy 150")).await.unwrap().is_ok());
     }
 
-    #[test]
-    fn trophy_model_partialeq_helper_compiles() {
-        // Guard: CreateError must stay PartialEq for the assertions above.
-        assert_eq!(CreateError::GuildFull, CreateError::GuildFull);
-    }
 }

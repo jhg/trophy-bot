@@ -227,6 +227,7 @@ mod tests {
             trophy_id: Set(trophy_id),
             awarded_by: Set(Some(42)),
             awarded_at: Set(awarded_at),
+            awarded_at_known: Set(true),
             created_at: Set(awarded_at),
             updated_at: Set(awarded_at),
         }

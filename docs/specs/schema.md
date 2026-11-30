@@ -1,9 +1,11 @@
 # Database schema
 
 The nine application tables are defined by SeaORM migrations in `src/migrations/`.
-SQLite and PostgreSQL share the schema. UUIDv7 IDs and timestamps are generated
+SQLite and PostgreSQL share the data model. UUIDv7 IDs and timestamps are generated
 by the application; guild deletion cascades to its child rows. User score is
 computed from awards, not stored. See [ADRs](../adr/README.md).
+SQLite retains the original `VARCHAR` declarations because it does not enforce
+their lengths; the bot applies the current limits on both databases.
 
 ## guilds
 
@@ -21,15 +23,15 @@ computed from awards, not stored. See [ADRs](../adr/README.md).
 | guild_id | i64 | NOT NULL, FK guilds ON DELETE CASCADE | |
 | legacy_id | text | NULL | old per-guild string ID; NULL for new trophies |
 | creator_user_id | i64 | NULL | may be absent in legacy data |
-| name | varchar(32) | NOT NULL | |
-| normalized_name | varchar(64) | NOT NULL | app-maintained: Unicode lowercase, keep alphanumeric of any script; if empty → lowercased raw name (ADR 0005) |
-| description | varchar(128) | NOT NULL default text | |
-| emoji | varchar(64) | NOT NULL default "🏆" | |
+| name | varchar(50) on PostgreSQL | NOT NULL | |
+| normalized_name | varchar(150) on PostgreSQL | NOT NULL | app-maintained: Unicode lowercase, keep alphanumeric of any script; if empty → lowercased raw name (ADR 0005) |
+| description | varchar(4000) on PostgreSQL; historical varchar(128) declaration on SQLite | NOT NULL default text | SQLite does not enforce the declared length; the bot limits descriptions to 4000 UTF-16 units for Discord embeds |
+| emoji | varchar(100) on PostgreSQL | NOT NULL default "🏆" | |
 | value | integer | NOT NULL, CHECK −999999..999999 | importer rounds legacy floats and reports them |
 | image | varchar(255) | NULL | `<server_id>/<filename>` under `IMAGES_DIR`; old flat paths remain readable; NULL = no image |
 | dedication_user_id | i64 | NULL | |
-| dedication_text | varchar(32) | NULL | set for text-only dedications AND alongside user dedications (stored name) |
-| details | varchar(300) | NOT NULL default text | |
+| dedication_text | varchar(50) on PostgreSQL | NULL | set for text-only dedications AND alongside user dedications (stored name) |
+| details | varchar(1000) on PostgreSQL | NOT NULL default text | |
 | signed | bool | NOT NULL default false | |
 | created_at / updated_at | timestamp | NOT NULL | created_at = legacy `created` (ms) or synthetic |
 
@@ -43,8 +45,9 @@ Indexes: `UNIQUE(guild_id, normalized_name)` (the ADR 0005 constraint), `(guild_
 | guild_id | i64 | NOT NULL, FK guilds ON DELETE CASCADE | denormalized on purpose for direct leaderboard queries |
 | user_id | i64 | NOT NULL | |
 | trophy_id | UUID | NOT NULL, FK trophies ON DELETE CASCADE | |
-| awarded_by | i64 | NULL | NULL for imported awards; set for new awards |
+| awarded_by | i64 | NULL | NULL for imports and automatic awards; set for manual awards |
 | awarded_at | timestamp | NOT NULL | synthetic for imports |
+| awarded_at_known | bool | NOT NULL default false | false for imports and existing automatic awards without reliable provenance; true for dated awards |
 | created_at / updated_at | timestamp | NOT NULL | |
 
 There is no unique constraint on `(user_id, trophy_id)`: duplicate awards are

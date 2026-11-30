@@ -54,6 +54,7 @@ pub(crate) async fn insert_awards<C: TransactionTrait + ConnectionTrait>(
         trophy_id: Set(trophy_id),
         awarded_by: Set(Some(awarded_by)),
         awarded_at: Set(now),
+        awarded_at_known: Set(true),
         created_at: Set(now),
         updated_at: Set(now),
     });

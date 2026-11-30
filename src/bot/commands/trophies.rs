@@ -207,16 +207,19 @@ pub(crate) async fn render_user(
         slice
             .iter()
             .map(|row| {
-                i18n::t_args(
-                    locale,
-                    "trophies-user-row",
-                    &[
-                        ("emoji", row.emoji.clone().into()),
-                        ("name", row.name.clone().into()),
-                        ("value", value_markup(row.value).into()),
-                        ("count", row.count.into()),
-                    ],
-                )
+                let mut args = vec![
+                    ("emoji", row.emoji.clone().into()),
+                    ("name", row.name.clone().into()),
+                    ("value", value_markup(row.value).into()),
+                    ("count", row.count.into()),
+                ];
+                let key = if let Some(at) = row.awarded_at {
+                    args.push(("awarded_at", format!("<t:{}:f>", at.and_utc().timestamp()).into()));
+                    "trophies-user-row-dated"
+                } else {
+                    "trophies-user-row"
+                };
+                i18n::t_args(locale, key, &args)
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -319,13 +322,14 @@ pub(crate) async fn render_guild(
 }
 
 /// One aggregated `/trophies user` row: a trophy the user holds, with how
-/// many copies they have.
+/// many copies they have and the latest known award time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserTrophyRow {
     pub emoji: String,
     pub name: String,
     pub value: i32,
     pub count: i64,
+    pub awarded_at: Option<chrono::NaiveDateTime>,
 }
 
 /// One `/trophies guild` row; `used` = at least one award references it.
@@ -346,12 +350,22 @@ pub async fn user_trophy_rows(
     user_id: i64,
 ) -> Result<Vec<UserTrophyRow>, DbErr> {
     let count = Alias::new("count");
+    let awarded_at = Alias::new("awarded_at");
     let trophy_id = (trophies::Entity, trophies::Column::Id);
     let stmt = Query::select()
         .column((trophies::Entity, trophies::Column::Emoji))
         .column((trophies::Entity, trophies::Column::Name))
         .column((trophies::Entity, trophies::Column::Value))
         .expr_as(Expr::col(trophy_id).count(), count)
+        .expr_as(
+            Expr::case(
+                Expr::col((user_trophies::Entity, user_trophies::Column::AwardedAtKnown)).eq(true),
+                Expr::col((user_trophies::Entity, user_trophies::Column::AwardedAt)),
+            )
+            .finally(Expr::null())
+            .max(),
+            awarded_at,
+        )
         .from(user_trophies::Entity)
         .inner_join(
             trophies::Entity,
@@ -373,6 +387,7 @@ pub async fn user_trophy_rows(
                 name: row.try_get_by_index(1)?,
                 value: row.try_get_by_index(2)?,
                 count: row.try_get_by_index(3)?,
+                awarded_at: row.try_get_by_index(4)?,
             })
         })
         .collect()
@@ -550,6 +565,18 @@ mod tests {
         );
         assert!(row.contains("Gold"), "got: {row}");
         assert!(row.contains("+10"), "got: {row}");
+        let dated = i18n::t_args(
+            &locale,
+            "trophies-user-row-dated",
+            &[
+                ("emoji", "🏆".into()),
+                ("name", "Gold".into()),
+                ("value", value_markup(10).into()),
+                ("count", 3.into()),
+                ("awarded_at", "<t:1700000000:f>".into()),
+            ],
+        );
+        assert!(dated.contains("<t:1700000000:f>"), "got: {dated}");
         assert!(row.contains('3'), "got: {row}");
 
         let footer = page_footer(&locale, 2, 5);
@@ -616,19 +643,25 @@ mod tests {
     }
 
     async fn award(db: &DatabaseConnection, guild_id: i64, user_id: i64, trophy_id: Uuid) {
+        let at = award_time();
         user_trophies::ActiveModel {
             id: Set(Uuid::now_v7()),
             guild_id: Set(guild_id),
             user_id: Set(user_id),
             trophy_id: Set(trophy_id),
             awarded_by: Set(None),
-            awarded_at: Set(now()),
+            awarded_at: Set(at),
+            awarded_at_known: Set(true),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
         .insert(db)
         .await
         .expect("insert award");
+    }
+
+    fn award_time() -> chrono::NaiveDateTime {
+        chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap().naive_utc()
     }
 
     #[tokio::test]
@@ -653,22 +686,65 @@ mod tests {
                     emoji: "🥇".into(),
                     name: "Gold".into(),
                     value: 50,
-                    count: 1
+                    count: 1,
+                    awarded_at: Some(award_time()),
                 },
                 UserTrophyRow {
                     emoji: "🏆".into(),
                     name: "Small".into(),
                     value: 5,
-                    count: 3
+                    count: 3,
+                    awarded_at: Some(award_time()),
                 },
                 UserTrophyRow {
                     emoji: "💀".into(),
                     name: "Shame".into(),
                     value: -3,
-                    count: 1
+                    count: 1,
+                    awarded_at: Some(award_time()),
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn user_rows_show_latest_known_award_and_omit_import_only_dates() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        let mixed = insert_trophy(&db, 1, "Mixed", "🏆", 10).await;
+        let imported = insert_trophy(&db, 1, "Imported", "🥇", 5).await;
+        let first = award_time();
+        let later = first + chrono::Duration::days(2);
+        let synthetic = first + chrono::Duration::days(10);
+
+        for (trophy_id, at, known) in [
+            (mixed, first, true),
+            (mixed, later, true),
+            (mixed, synthetic, false),
+            (imported, synthetic, false),
+        ] {
+            user_trophies::ActiveModel {
+                id: Set(Uuid::now_v7()),
+                guild_id: Set(1),
+                user_id: Set(42),
+                trophy_id: Set(trophy_id),
+                awarded_by: Set(None),
+                awarded_at: Set(at),
+                awarded_at_known: Set(known),
+                created_at: Set(at),
+                updated_at: Set(at),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        let rows = user_trophy_rows(&db, 1, 42).await.unwrap();
+        assert_eq!(rows[0].name, "Mixed");
+        assert_eq!(rows[0].count, 3);
+        assert_eq!(rows[0].awarded_at, Some(later));
+        assert_eq!(rows[1].name, "Imported");
+        assert_eq!(rows[1].awarded_at, None);
     }
 
     #[tokio::test]

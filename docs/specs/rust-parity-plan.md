@@ -13,6 +13,8 @@ code and its tests; the Node specs remain historical evidence.
   Any viewer can navigate; each press reloads the data and keeps the original
   command locale. Public `/trophies guild` pages honor `hide_unused_trophies`
   for every viewer.
+- `/trophies user` shows the latest known award time per trophy in each viewer's
+  local timezone. Imported awards have no known award time and omit the date.
 - Trophy selection uses unique names and autocomplete instead of legacy numeric
   IDs and partial matches ([ADR 0005](../adr/0005-trophy-names-unique-per-guild.md)).
 - `/delete` and `/forgetme` require confirmation; their buttons expire after
@@ -35,8 +37,11 @@ code and its tests; the Node specs remain historical evidence.
   its message is gone.
 - New images use `images/<server_id>/<filename>` and accept PNG, JPEG, GIF,
   WebP, and AVIF up to 26,148,864 bytes. The import moves legacy flat images
-  into this layout ([import](migration-import.md)). `/create` keeps the
-  150-trophy guild limit.
+  into this layout ([import](migration-import.md)). `/create` has no per-guild
+  trophy count limit; list views remain paginated.
+- Trophy names, emoji, dedications, descriptions, and details allow 50, 100,
+  50, 4000, and 1000 UTF-16 units respectively. `/edit` reports description
+  changes without repeating the full old and new text.
 - A global English `Watching` activity rotates through eight messages every
   60 seconds after a 10-second startup delay; its text and order live in
   `src/bot/profile_activity.rs` ([ADR 0011](../adr/0011-rotating-profile-activity.md)).

@@ -758,6 +758,7 @@ async fn insert_awards<C: ConnectionTrait>(
                 trophy_id: Set(a.trophy_id),
                 awarded_by: Set(None), // Legacy never tracked the awarder.
                 awarded_at: Set(now),  // Synthetic: legacy has no timestamp.
+                awarded_at_known: Set(false),
                 created_at: Set(now),
                 updated_at: Set(now),
             })

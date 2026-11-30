@@ -261,6 +261,7 @@ async fn insert_award(
         trophy_id: Set(rule.trophy_id),
         awarded_by: Set(None),
         awarded_at: Set(now),
+        awarded_at_known: Set(true),
         created_at: Set(now),
         updated_at: Set(now),
     }

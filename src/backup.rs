@@ -106,6 +106,13 @@ fn old_schema_version() -> Result<String> {
         .name()
         .to_owned())
 }
+fn previous_schema_version() -> Result<String> {
+    Ok(Migrator::migrations()
+        .get(1)
+        .context("previous migration missing")?
+        .name()
+        .to_owned())
+}
 
 /// A bounded reader: each call fetches at most one database page.
 struct PagedReader<'a> {
@@ -449,7 +456,9 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                 "unsupported backup format"
             );
             ensure!(
-                m.schema_version == schema_version()? || m.schema_version == old_schema_version()?,
+                m.schema_version == schema_version()?
+                    || m.schema_version == previous_schema_version()?
+                    || m.schema_version == old_schema_version()?,
                 "unsupported backup schema version: {}",
                 m.schema_version
             );
@@ -801,8 +810,8 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
             write_env(env)?;
         }
     }
-    // The currently supported backup has the same schema as the current binary.
-    // Future versions will select a migration prefix here using schema_version.
+    // The immediately prior schema has the same application tables; the new
+    // migration widens trophy text columns and records award-date provenance.
     if images_dir.exists() && opts.replace {
         fs::remove_dir_all(images_dir)?;
     }

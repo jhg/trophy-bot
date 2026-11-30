@@ -210,7 +210,7 @@ pub(crate) fn render_changes(locale: &LanguageIdentifier, changes: &[Change]) ->
         .iter()
         .map(|change| match change {
             Change::Name { old, new } => line(locale, "edit-change-name", old, new),
-            Change::Description { old, new } => line(locale, "edit-change-description", old, new),
+            Change::Description { .. } => i18n::t(locale, "edit-change-description"),
             Change::Emoji { old, new } => line(locale, "edit-change-emoji", old, new),
             Change::Details { old, new } => line(locale, "edit-change-details", old, new),
             Change::Dedication { old, new } => line(
@@ -368,7 +368,7 @@ pub async fn edit(
     trophy: String,
     #[description = "The new name of the trophy."]
     #[min_length = 1]
-    #[max_length = 32]
+    #[max_length = 50]
     name: Option<String>,
     #[description = "The new description for the trophy"] description: Option<String>,
     #[description = "A new emoji for the trophy"] emoji: Option<String>,
@@ -772,6 +772,20 @@ mod tests {
             "got: {}",
             lines[0]
         );
+    }
+
+    #[test]
+    fn description_change_report_stays_within_embed_limit() {
+        let text = render_changes(
+            &locale(),
+            &[Change::Description {
+                old: "x".repeat(4000),
+                new: "y".repeat(4000),
+            }],
+        );
+        assert!(text.len() < 4096);
+        assert!(!text.contains(&"x".repeat(100)));
+        assert!(!text.contains(&"y".repeat(100)));
     }
 
     #[test]

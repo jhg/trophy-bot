@@ -183,6 +183,7 @@ mod tests {
                 trophy_id: Set(id),
                 user_id: Set(user),
                 awarded_at: Set(now()),
+                awarded_at_known: Set(true),
                 created_at: Set(now()),
                 updated_at: Set(now()),
                 ..Default::default()
