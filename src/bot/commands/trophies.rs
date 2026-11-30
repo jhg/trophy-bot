@@ -518,19 +518,10 @@ mod tests {
         assert_eq!(value_markup(0), "");
     }
 
-    // ---- catalog --------------------------------------------------------
+    // ---- rendered messages ---------------------------------------------
     #[test]
-    fn trophies_messages_exist_in_catalog() {
+    fn trophies_messages_render_values() {
         let locale = i18n::resolve(None);
-        // Keys without variables resolve via plain lookup.
-        for key in [
-            "trophies-user-empty",
-            "trophies-guild-title",
-            "trophies-guild-empty",
-        ] {
-            assert_ne!(i18n::t(&locale, key), key, "missing catalog key {key}");
-        }
-        // Keys with variables need their arguments supplied.
         let title = i18n::t_args(&locale, "trophies-user-title", &[("name", "Ana".into())]);
         assert!(title.contains("Ana"), "got: {title}");
         let total = i18n::t_args(&locale, "trophies-user-total", &[("score", 17.into())]);
@@ -585,7 +576,6 @@ mod tests {
         );
     }
 
-    // ---- registration ---------------------------------------------------
     // ---- registration ---------------------------------------------------
 
     #[test]

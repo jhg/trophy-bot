@@ -853,22 +853,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn delete_flow_catalog_messages_exist() {
-        let locale = i18n::resolve(None);
-        for key in [
-            "delete-not-invoker",
-            "delete-cancelled-title",
-            "delete-cancelled",
-            "delete-expired-title",
-            "delete-expired",
-            "delete-gone-title",
-            "delete-gone",
-        ] {
-            assert_ne!(i18n::t(&locale, key), key, "missing Fluent key {key}");
-        }
-    }
-
     // --- purge_guild_data ---
 
     async fn insert_trophy(

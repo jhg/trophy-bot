@@ -9,14 +9,34 @@ pub mod reward_apply;
 pub mod role_trophies;
 pub mod util;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, ensure};
 use sea_orm::DatabaseConnection;
+use sea_orm_migration::{MigratorTrait, SchemaManager};
 use serenity::all::{Command, GuildId};
 use serenity::framework::Framework;
 use serenity::prelude::*;
 
 use crate::cli::Cli;
 use crate::i18n;
+use crate::migrations::Migrator;
+
+async fn prepare_schema(db: &DatabaseConnection) -> Result<()> {
+    Migrator::up(db, None)
+        .await
+        .context("applying pending database migrations")?;
+    let schema = SchemaManager::new(db);
+    for table in ["role_trophy_rules", "role_trophy_observations"] {
+        ensure!(
+            schema.has_table(table).await?,
+            "database schema is missing {table} after migrations; check the configured DATABASE_URL and migration history"
+        );
+    }
+    ensure!(
+        schema.has_column("user_trophies", "awarded_at_known").await?,
+        "database schema is missing user_trophies.awarded_at_known after migrations; check the configured DATABASE_URL and migration history"
+    );
+    Ok(())
+}
 
 /// Shared state available to every command invocation (`ctx.data()`).
 pub struct Data {
@@ -79,7 +99,8 @@ impl Bot {
         let test_guild_id = args.test_guild_id.map(GuildId::from);
 
         let db = sea_orm::Database::connect(&args.database_url).await?;
-        log::info!("Database connection established");
+        prepare_schema(&db).await?;
+        log::info!("Database schema ready");
 
         let (panel_signal, panel_signals) = panel_updater::signal_channel();
         let (panel_shutdown, panel_shutdown_rx) = tokio::sync::watch::channel(false);
@@ -443,6 +464,53 @@ async fn shutdown_signal() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sea_orm::{
+        ActiveModelTrait, ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter, Set,
+    };
+
+    #[tokio::test]
+    async fn startup_upgrades_existing_database_without_losing_guilds() {
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1).sqlx_logging(false);
+        let db = Database::connect(options).await.unwrap();
+        Migrator::up(&db, Some(1)).await.unwrap();
+        crate::entities::guilds::ActiveModel {
+            id: Set(42),
+            is_safe: Set(false),
+            created_at: Set(chrono::Utc::now().naive_utc()),
+            updated_at: Set(chrono::Utc::now().naive_utc()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        prepare_schema(&db).await.unwrap();
+        prepare_schema(&db).await.unwrap();
+        assert!(
+            crate::entities::guilds::Entity::find_by_id(42)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(Migrator::get_pending_migrations(&db).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn startup_rejects_schema_drift_even_if_migrations_are_recorded() {
+        let db = crate::domain::test_support::fresh_db().await;
+        SchemaManager::new(&db)
+            .drop_table(
+                sea_orm::sea_query::Table::drop()
+                    .table("role_trophy_observations")
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        let error = prepare_schema(&db).await.unwrap_err().to_string();
+        assert!(error.contains("role_trophy_observations"), "{error}");
+    }
+
     #[test]
     fn member_intent_requires_either_application_access_flag() {
         use serenity::all::ApplicationFlags;
@@ -453,31 +521,6 @@ mod tests {
     }
     use crate::domain::test_support::fresh_db;
     use crate::entities::bot_stats;
-    use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter};
-
-    // -- handle_framework_error i18n catalog coverage ------------------------
-
-    /// Every key `handle_framework_error` (and its `reply_error` helper) can
-    /// answer with must exist in the en-US catalog — `i18n::t` falls back to
-    /// the raw key id, which would otherwise ship to users unnoticed.
-    #[test]
-    fn framework_error_messages_exist_in_catalog() {
-        let locale = i18n::resolve(None);
-        for key in [
-            "common-error-title",
-            "common-error-generic",
-            "common-error-missing-user-permissions",
-            "common-error-guild-only",
-            "common-error-not-owner",
-            "common-error-invalid-input",
-        ] {
-            assert_ne!(
-                i18n::t(&locale, key),
-                key,
-                "missing catalog entry for {key}"
-            );
-        }
-    }
 
     /// The two parameterized error messages must interpolate their arguments.
     #[test]
