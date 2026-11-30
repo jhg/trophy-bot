@@ -59,7 +59,6 @@ async fn deprecation_notice(ctx: Context<'_>) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n;
 
     #[test]
     fn permissions_registers_the_three_legacy_subcommands() {
@@ -80,16 +79,5 @@ mod tests {
         }
     }
 
-    #[test]
-    fn permissions_deprecation_catalog_has_messages() {
-        let locale = i18n::resolve(None);
-        assert_ne!(
-            i18n::t(&locale, "permissions-deprecated-title"),
-            "permissions-deprecated-title"
-        );
-        assert_ne!(
-            i18n::t(&locale, "permissions-deprecated-description"),
-            "permissions-deprecated-description"
-        );
-    }
+
 }

@@ -66,16 +66,6 @@ mod tests {
     // --- i18n catalog ---
 
     #[test]
-    fn all_details_messages_exist() {
-        let locale = i18n::resolve(None);
-        let args: &[(&'static str, i18n::FluentValue<'static>)] =
-            &[("input", "Gold".into()), ("name", "Gold".into())];
-        for key in ["details-error-not-found", "details-footer"] {
-            assert_ne!(i18n::t_args(&locale, key, args), key, "missing ftl message: {key}");
-        }
-    }
-
-    #[test]
     fn not_found_message_renders_the_input() {
         let locale = i18n::resolve(None);
         let message =

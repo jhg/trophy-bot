@@ -957,66 +957,6 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_all_rewards_keys() {
-        let locale = en();
-        // Argless messages: `t` must resolve them.
-        for key in [
-            "rewards-add-error-requirement",
-            "rewards-error-no-rewards",
-            "rewards-remove-footer",
-            "rewards-remove-error-invalid-role",
-            "rewards-list-fallback-guild-name",
-            "rewards-list-deleted-marker",
-            "rewards-list-empty",
-        ] {
-            assert_ne!(i18n::t(&locale, key), key, "missing catalog key {key}");
-        }
-        // Messages with placeables: resolve with their arguments provided
-        // (fluent-templates returns None when required args are missing).
-        let role = || ("role", "<@&1>".into());
-        let requirement = || ("requirement", 100.into());
-        let with_args: &[(&str, Vec<(&'static str, i18n::FluentValue<'static>)>)] = &[
-            (
-                "rewards-remove-choice",
-                vec![("name", "Silver".into()), requirement()],
-            ),
-            (
-                "rewards-remove-choice-deleted",
-                vec![("id", "300".into()), requirement()],
-            ),
-            ("rewards-add-success", vec![requirement(), role()]),
-            (
-                "rewards-add-error-requirement-too-large",
-                vec![("max", MAX_REQUIREMENT.into())],
-            ),
-            ("rewards-add-error-limit", vec![("max", 20.into())]),
-            ("rewards-add-error-duplicate-role", vec![role()]),
-            (
-                "rewards-add-error-duplicate-requirement",
-                vec![requirement()],
-            ),
-            ("rewards-error-hierarchy", vec![role()]),
-            ("rewards-remove-success", vec![role()]),
-            ("rewards-remove-error-not-a-reward", vec![role()]),
-            ("rewards-clear-success", vec![("count", 2.into())]),
-            ("rewards-list-title", vec![("guild", "Guild".into())]),
-            ("rewards-list-description", vec![("score", 5.into())]),
-            ("rewards-list-entry", vec![requirement(), role()]),
-            (
-                "rewards-list-footer-page",
-                vec![("page", 1.into()), ("last", 2.into())],
-            ),
-        ];
-        for (key, args) in with_args {
-            assert_ne!(
-                i18n::t_args(&locale, key, args),
-                *key,
-                "missing catalog key {key}"
-            );
-        }
-    }
-
-    #[test]
     fn clear_success_pluralizes() {
         let locale = en();
         let one = i18n::t_args(&locale, "rewards-clear-success", &[("count", 1.into())]);

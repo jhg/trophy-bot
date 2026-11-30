@@ -519,7 +519,6 @@ mod tests {
     }
 
     // ---- catalog --------------------------------------------------------
-
     #[test]
     fn trophies_messages_exist_in_catalog() {
         let locale = i18n::resolve(None);
@@ -586,6 +585,7 @@ mod tests {
         );
     }
 
+    // ---- registration ---------------------------------------------------
     // ---- registration ---------------------------------------------------
 
     #[test]

@@ -10,6 +10,8 @@ code and its tests; the Node specs remain historical evidence.
 - `/holders trophy [page]` is new: it lists distinct users holding a trophy,
   with copy counts, including users who left. It uses 10 users per page.
 - `/trophies` and `/holders` use public previous/next buttons when needed.
+- `/show` has a public button that opens a separate, paginated `/holders` list
+  in the original message's locale; the trophy card stays visible.
   Any viewer can navigate; each press reloads the data and keeps the original
   command locale. Public `/trophies guild` pages honor `hide_unused_trophies`
   for every viewer.

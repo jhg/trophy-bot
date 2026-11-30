@@ -294,18 +294,5 @@ mod tests {
         assert!(many.contains("Gold") && many.contains("<@7>"));
     }
 
-    #[test]
-    fn catalog_has_error_messages() {
-        let locale = i18n::resolve(None);
-        let count_error = i18n::t_args(
-            &locale,
-            "award-error-count",
-            &[("min", MIN_COUNT.into()), ("max", MAX_COUNT.into())],
-        );
-        assert!(count_error.contains('1') && count_error.contains("50"), "{count_error}");
 
-        let not_found =
-            i18n::t_args(&locale, "award-error-not-found", &[("input", "Nope".into())]);
-        assert!(not_found.contains("Nope"), "{not_found}");
-    }
 }

@@ -253,6 +253,13 @@ pub async fn handle_event(
             )
             .await,
         )
+    } else if let Some((trophy_id, locale)) =
+        commands::show::parse_holders_button_id(&component.data.custom_id)
+    {
+        (
+            "show holders",
+            handle_show_holders(ctx, component, data, trophy_id, &locale).await,
+        )
     } else if let Some(navigation) =
         commands::trophies::Navigation::parse(&component.data.custom_id)
     {
@@ -285,6 +292,44 @@ pub async fn handle_event(
     Ok(())
 }
 
+async fn handle_show_holders(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    data: &Data,
+    trophy_id: Uuid,
+    locale: &i18n::LanguageIdentifier,
+) -> anyhow::Result<()> {
+    let Some(guild_id) = component.guild_id else {
+        return Ok(());
+    };
+    if component.message.author.id != ctx.cache.current_user().id {
+        return Ok(());
+    }
+    if !button_is_active(component) {
+        return Ok(());
+    }
+
+    component
+        .create_response(
+            &ctx.http,
+            serenity::CreateInteractionResponse::Defer(
+                serenity::CreateInteractionResponseMessage::new(),
+            ),
+        )
+        .await?;
+    let (embed, components) =
+        commands::holders::render(&data.db, guild_id.get() as i64, trophy_id, locale, 1).await?;
+    component
+        .edit_response(
+            &ctx.http,
+            serenity::EditInteractionResponse::new()
+                .embed(embed)
+                .components(components),
+        )
+        .await?;
+    Ok(())
+}
+
 async fn handle_trophy_page(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
@@ -301,10 +346,7 @@ async fn handle_trophy_page(
     if current.author.id != ctx.cache.current_user().id {
         return Ok(());
     }
-    let active = current.components.iter().flat_map(|row| &row.components).any(|item| {
-        matches!(item, serenity::ActionRowComponent::Button(button) if matches!(&button.data, serenity::ButtonKind::NonLink { custom_id, .. } if custom_id == &component.data.custom_id) && !button.disabled)
-    });
-    if !active {
+    if !button_is_active(component) {
         return Ok(());
     }
     let locale = i18n::resolve(Some(&navigation.locale));
@@ -331,7 +373,14 @@ async fn handle_trophy_page(
             .await?
         }
         commands::trophies::ListKind::Holders(trophy_id) => {
-            commands::holders::render(&data.db, guild_id.get() as i64, trophy_id, &locale, requested).await?
+            commands::holders::render(
+                &data.db,
+                guild_id.get() as i64,
+                trophy_id,
+                &locale,
+                requested,
+            )
+            .await?
         }
     };
     component
@@ -343,6 +392,17 @@ async fn handle_trophy_page(
         )
         .await?;
     Ok(())
+}
+
+fn button_is_active(component: &serenity::ComponentInteraction) -> bool {
+    component
+        .message
+        .components
+        .iter()
+        .flat_map(|row| &row.components)
+        .any(|item| {
+            matches!(item, serenity::ActionRowComponent::Button(button) if matches!(&button.data, serenity::ButtonKind::NonLink { custom_id, .. } if custom_id == &component.data.custom_id) && !button.disabled)
+        })
 }
 
 /// The /delete confirmation flow: ack → invoker gate → expiry gate → cancel

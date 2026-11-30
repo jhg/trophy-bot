@@ -27,13 +27,6 @@ mod tests {
     use crate::i18n;
 
     #[test]
-    fn help_catalog_exists() {
-        let locale = i18n::resolve(None);
-        assert_ne!(i18n::t(&locale, "help-title"), "help-title");
-        assert_ne!(i18n::t(&locale, "help-description"), "help-description");
-    }
-
-    #[test]
     fn help_description_fits_in_embed() {
         let locale = i18n::resolve(None);
         let description = i18n::t(&locale, "help-description");

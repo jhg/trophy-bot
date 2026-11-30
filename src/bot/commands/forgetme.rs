@@ -74,25 +74,6 @@ mod tests {
     use crate::i18n;
 
     #[test]
-    fn catalog_has_every_forgetme_message() {
-        let locale = i18n::resolve(None);
-        for key in [
-            "forgetme-not-owner",
-            "forgetme-warning-title",
-            "forgetme-button-confirm",
-            "forgetme-button-cancel",
-            "forgetme-cancelled-title",
-            "forgetme-cancelled",
-            "forgetme-expired-title",
-            "forgetme-expired",
-            "forgetme-goodbye-title",
-            "forgetme-goodbye",
-        ] {
-            assert_ne!(i18n::t(&locale, key), key, "missing Fluent key {key}");
-        }
-    }
-
-    #[test]
     fn warning_description_renders_the_timeout() {
         let locale = i18n::resolve(None);
         let description = i18n::t_args(

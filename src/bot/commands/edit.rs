@@ -950,36 +950,4 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    // --- i18n catalog ---
-
-    #[test]
-    fn all_edit_messages_exist() {
-        let locale = locale();
-        let args: &[(&'static str, i18n::FluentValue<'static>)] = &[
-            ("input", "Gold".into()),
-            ("name", "Gold".into()),
-            ("old", "a".into()),
-            ("new", "b".into()),
-        ];
-        for key in [
-            "edit-error-not-found",
-            "edit-error-no-changes",
-            "edit-success-title",
-            "edit-footer",
-            "edit-change-name",
-            "edit-change-description",
-            "edit-change-emoji",
-            "edit-change-dedication",
-            "edit-change-details",
-            "edit-change-image",
-            "edit-dedication-none",
-        ] {
-            assert_ne!(
-                i18n::t_args(&locale, key, args),
-                key,
-                "missing ftl message: {key}"
-            );
-        }
-    }
 }

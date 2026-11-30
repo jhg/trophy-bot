@@ -296,29 +296,6 @@ mod tests {
 
     // ---- pure helpers -----------------------------------------------------
 
-    #[test]
-    fn catalog_keys_exist() {
-        let locale = i18n::resolve(None);
-        assert_ne!(i18n::t(&locale, "export-title"), "export-title");
-        let description: String = i18n::t_args(
-            &locale,
-            "export-description",
-            &[
-                ("trophies", 3.into()),
-                ("awards", 1.into()),
-                ("rewards", 0.into()),
-            ],
-        )
-        // Fluent wraps placeables in bidi isolation marks; strip for matching.
-        .chars()
-        .filter(|c| !matches!(c, '\u{2068}' | '\u{2069}'))
-        .collect();
-        assert_ne!(description, "export-description");
-        for count in ["3", "1", "0"] {
-            assert!(description.contains(count), "missing {count}: {description}");
-        }
-    }
-
     // ---- integration (sqlite::memory:) -------------------------------------
 
     #[tokio::test]

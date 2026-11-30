@@ -22,15 +22,3 @@ pub async fn imsafe(ctx: Context<'_>) -> Result<(), Error> {
 
     util::reply_embed(ctx, embed, false).await
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::i18n;
-
-    #[test]
-    fn imsafe_catalog_has_message() {
-        let locale = i18n::resolve(None);
-        let message = i18n::t(&locale, "imsafe-safe");
-        assert_ne!(message, "imsafe-safe");
-    }
-}

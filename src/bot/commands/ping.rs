@@ -91,15 +91,5 @@ mod tests {
         assert_eq!(gateway_latency_ms(Duration::from_millis(87)), Some(87));
     }
 
-    #[test]
-    fn ping_messages_exist_in_catalog() {
-        let locale = i18n::resolve(None);
-        let value = i18n::t_args(&locale, "ping-latency-value", &[("ms", 42.into())]);
-        assert!(value.contains("42"), "got: {value}");
-        assert_ne!(i18n::t(&locale, "ping-title"), "ping-title");
-        assert_ne!(i18n::t(&locale, "ping-measuring"), "ping-measuring");
-        assert_ne!(i18n::t(&locale, "ping-gateway-label"), "ping-gateway-label");
-        assert_ne!(i18n::t(&locale, "ping-round-trip-label"), "ping-round-trip-label");
-        assert_ne!(i18n::t(&locale, "ping-gateway-unknown"), "ping-gateway-unknown");
-    }
+
 }

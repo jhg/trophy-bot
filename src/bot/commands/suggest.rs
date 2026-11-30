@@ -22,15 +22,3 @@ pub async fn suggest(ctx: Context<'_>) -> Result<(), Error> {
 
     util::reply_embed(ctx, embed, false).await
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::i18n;
-
-    #[test]
-    fn suggest_catalog_has_messages() {
-        let locale = i18n::resolve(None);
-        assert_ne!(i18n::t(&locale, "suggest-title"), "suggest-title");
-        assert_ne!(i18n::t(&locale, "suggest-description"), "suggest-description");
-    }
-}

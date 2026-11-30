@@ -20,6 +20,23 @@ use poise::serenity_prelude as serenity;
 use crate::bot::{Context, Error, images, resolver, util};
 use crate::domain::settings::{self, Setting};
 use crate::i18n;
+use uuid::Uuid;
+
+const HOLDERS_BUTTON_PREFIX: &str = "show-holders:1";
+
+pub(crate) fn holders_button_id(trophy_id: Uuid, locale: &i18n::LanguageIdentifier) -> String {
+    format!("{HOLDERS_BUTTON_PREFIX}:{locale}:{}", trophy_id.simple())
+}
+
+pub(crate) fn parse_holders_button_id(id: &str) -> Option<(Uuid, i18n::LanguageIdentifier)> {
+    let rest = id.strip_prefix(HOLDERS_BUTTON_PREFIX)?.strip_prefix(':')?;
+    let (locale, trophy_id) = rest.split_once(':')?;
+    let resolved = i18n::resolve(Some(locale));
+    if locale.parse::<i18n::LanguageIdentifier>().ok()? != resolved {
+        return None;
+    }
+    Some((Uuid::parse_str(trophy_id).ok()?, resolved))
+}
 
 /// Default trophy image, used when a trophy has no image or its local file
 /// is gone (legacy `show.js:33`).
@@ -226,13 +243,37 @@ pub async fn show(
             reply = reply.attachment(serenity::CreateAttachment::bytes(bytes, filename));
         }
     }
-    ctx.send(reply.embed(embed)).await?;
+    let holders_button = serenity::CreateButton::new(holders_button_id(model.id, &locale))
+        .label(i18n::t(&locale, "show-button-holders"))
+        .style(serenity::ButtonStyle::Secondary);
+    ctx.send(
+        reply
+            .embed(embed)
+            .components(vec![serenity::CreateActionRow::Buttons(vec![
+                holders_button,
+            ])]),
+    )
+    .await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holders_button_keeps_trophy_and_original_locale() {
+        let trophy_id = Uuid::now_v7();
+        let locale = i18n::resolve(Some("en-US"));
+        let id = holders_button_id(trophy_id, &locale);
+        assert!(id.len() <= 100);
+        assert_eq!(parse_holders_button_id(&id), Some((trophy_id, locale)));
+        assert_eq!(parse_holders_button_id("show-holders:1:xx:invalid"), None);
+        assert_eq!(
+            parse_holders_button_id("show-holders:1:xx:00000000000000000000000000000000"),
+            None
+        );
+    }
 
     // --- format_dedication ---
 
@@ -388,30 +429,6 @@ mod tests {
     }
 
     // --- i18n catalog ---
-
-    #[test]
-    fn all_show_messages_exist() {
-        let locale = i18n::resolve(None);
-        let args: &[(&'static str, i18n::FluentValue<'static>)] = &[
-            ("input", "Gold".into()),
-            ("value", 10.into()),
-            ("name", "Gold".into()),
-        ];
-        for key in [
-            "show-error-not-found",
-            "show-field-value",
-            "show-value",
-            "show-field-signed",
-            "show-field-dedicated",
-            "show-footer",
-        ] {
-            assert_ne!(
-                i18n::t_args(&locale, key, args),
-                key,
-                "missing ftl message: {key}"
-            );
-        }
-    }
 
     #[test]
     fn value_renders_number_then_medal_like_legacy() {

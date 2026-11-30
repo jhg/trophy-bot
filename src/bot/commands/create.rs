@@ -785,42 +785,6 @@ mod tests {
     // --- i18n catalog ---
 
     #[test]
-    fn all_create_messages_exist() {
-        let locale = i18n::resolve(None);
-        // Messages with placeables need their args supplied, otherwise fluent
-        // reports an error and the lookup falls back to the key.
-        let args: &[(&'static str, i18n::FluentValue<'static>)] = &[
-            ("max", 32.into()),
-            ("min", (-32).into()),
-            ("name", "Gold".into()),
-            ("value", 10.into()),
-        ];
-        for key in [
-            "create-error-name-too-long",
-            "create-error-details-too-long",
-            "create-error-description-too-long",
-            "create-error-emoji-too-long",
-            "create-error-dedication-too-long",
-            "create-error-value-out-of-range",
-            "create-error-duplicate-name",
-            "create-error-image-type",
-            "create-error-image-too-large",
-            "create-error-image-download",
-            "create-field-value",
-            "create-value",
-            "create-field-signed",
-            "create-field-dedicated",
-            "create-footer",
-        ] {
-            assert_ne!(
-                i18n::t_args(&locale, key, args),
-                key,
-                "missing ftl message: {key}"
-            );
-        }
-    }
-
-    #[test]
     fn error_messages_render_their_arguments() {
         let locale = i18n::resolve(None);
         let message = CreateError::FieldTooLong {

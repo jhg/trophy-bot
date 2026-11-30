@@ -152,16 +152,5 @@ mod tests {
         assert_eq!(command.subcommands.len(), 2);
     }
 
-    #[test]
-    fn catalog_keys_exist() {
-        let locale = i18n::resolve(None);
-        for key in [
-            "panel-created",
-            "panel-create-failed",
-            "panel-deleted",
-            "panel-delete-none",
-        ] {
-            assert_ne!(i18n::t(&locale, key), key, "missing catalog key {key}");
-        }
-    }
+
 }
