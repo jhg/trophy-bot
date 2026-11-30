@@ -18,22 +18,24 @@ help-description =
 
     👥 **For everyone**
     • `/show` — showcase a trophy
+    • `/holders` — list the members who hold a trophy
     • `/trophies user | guild` — list a member's or the server's trophies
     • `/leaderboard` — ranking of members by score
 
     ⚙️ **Server setup** (requires Manage Server)
     • `/settings` — configure the bot for this server
     • `/rewards` — automatic role rewards based on score
+    • `/role-trophies` — automatically award trophies based on member roles
     • `/panel` — auto-updating leaderboard panel
-    • `/export` — export your server's data
+    • `/export` — export your server's data (requires Administrator)
 
-    Who can use each command is controlled by Discord itself: open **Server Settings → Integrations → Trophy Bot** to allow or deny commands per role, member or channel.
+    Who can use each command is controlled by Discord itself: open **Server Settings → Integrations → { $bot_name } Bot** to allow or deny commands per role, member or channel.
 
 invite-title = Invite Me to Your Server!
 invite-description =
     Want trophies in another server?
 
-    🔗 [Click here to invite Trophy Bot]({ $url })
+    🔗 [Click here to invite { $bot_name } Bot]({ $url })
 
 support-title = ❓ You need support?
 support-description =
@@ -55,6 +57,6 @@ permissions-deprecated-title = ⚠️ Caution!
 permissions-deprecated-description =
     The custom permission system is **deprecated** and no longer does anything.
 
-    Use Discord's native slash-command permissions instead: open **Server Settings → Integrations → Trophy Bot** to choose which roles, members and channels may use each command.
+    Use Discord's native slash-command permissions instead: open **Server Settings → Integrations → { $bot_name } Bot** to choose which roles, members and channels may use each command.
 
     Need a hand? Join the [Support Server](https://discord.gg/kNmgU44xgU).

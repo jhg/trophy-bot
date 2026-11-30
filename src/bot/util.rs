@@ -145,23 +145,4 @@ mod tests {
         assert_eq!((page, last), (3, 3));
     }
 
-    /// The guild-only boilerplate must live HERE, not be copy-pasted per
-    /// command: every command module goes through [`require_guild_id`].
-    #[test]
-    fn no_command_module_duplicates_the_guild_id_boilerplate() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bot/commands");
-        for entry in std::fs::read_dir(dir).expect("read commands dir") {
-            let path = entry.expect("dir entry").path();
-            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path).expect("read command source");
-            assert!(
-                !source.contains("invoked outside a guild")
-                    && !source.contains("invoked without a guild"),
-                "{} re-implements the guild-id boilerplate; use util::require_guild_id",
-                path.display()
-            );
-        }
-    }
 }

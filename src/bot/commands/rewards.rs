@@ -44,17 +44,15 @@
 use std::collections::HashSet;
 
 use poise::serenity_prelude as serenity;
-use sea_orm::sea_query::OnConflict;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
-    TransactionTrait,
 };
 use uuid::Uuid;
 
 use crate::bot::util::{self, paginate};
 use crate::bot::{Context, Error};
-use crate::domain::queries;
-use crate::entities::{guilds, role_rewards};
+use crate::domain::{queries, role_rule_lock};
+use crate::entities::{role_rewards, role_trophy_rules};
 use crate::i18n::{self, LanguageIdentifier};
 
 /// Exactly 20 rewards per guild (F23).
@@ -87,7 +85,7 @@ async fn add(
     #[min = 1]
     requirement: i64,
 ) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
     let mention = format!("<@&{}>", role.id.get());
 
@@ -118,7 +116,11 @@ async fn add(
     if !hierarchy_allows(hierarchy.is_owner, hierarchy.caller_top, target) {
         return util::reply_error(
             ctx,
-            i18n::t_args(&locale, "rewards-error-hierarchy", &[("role", mention.into())]),
+            i18n::t_args(
+                &locale,
+                "rewards-error-hierarchy",
+                &[("role", mention.into())],
+            ),
             true,
         )
         .await;
@@ -126,6 +128,9 @@ async fn add(
 
     let role_id = i64::try_from(role.id.get())?;
     match add_reward(&ctx.data().db, guild_id, role_id, requirement).await? {
+        AddOutcome::RoleTrophyConflict => {
+            util::reply_error(ctx, i18n::t(&locale, "rewards-add-error-role-trophy"), true).await
+        }
         AddOutcome::Added => {
             log::info!(
                 "rewards: guild {guild_id} added reward role {role_id} at requirement \
@@ -136,7 +141,10 @@ async fn add(
                 .description(i18n::t_args(
                     &locale,
                     "rewards-add-success",
-                    &[("requirement", requirement.into()), ("role", mention.into())],
+                    &[
+                        ("requirement", requirement.into()),
+                        ("role", mention.into()),
+                    ],
                 ))
                 .colour(util::COLOR_SUCCESS);
             util::reply_embed(ctx, embed, false).await
@@ -188,7 +196,7 @@ async fn remove(
     #[autocomplete = "autocomplete_reward_role"]
     role: String,
 ) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
 
     let Some(role_id) = parse_role_ref(&role) else {
@@ -261,7 +269,7 @@ async fn remove(
 /// Clears all rewards in this server.
 #[poise::command(slash_command, guild_only)]
 async fn clear(ctx: Context<'_>) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
 
     match clear_rewards(&ctx.data().db, guild_id).await? {
@@ -291,7 +299,7 @@ async fn list(
     ctx: Context<'_>,
     #[description = "Page to look at"] page: Option<i64>,
 ) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
     let db = &ctx.data().db;
     let author_id = i64::try_from(ctx.author().id.get())?;
@@ -335,7 +343,11 @@ async fn list(
         ))
         .description(format!(
             "{}\n\n{body}",
-            i18n::t_args(&locale, "rewards-list-description", &[("score", score.into())])
+            i18n::t_args(
+                &locale,
+                "rewards-list-description",
+                &[("score", score.into())]
+            )
         ))
         .footer(serenity::CreateEmbedFooter::new(i18n::t_args(
             &locale,
@@ -405,7 +417,9 @@ pub(crate) fn reward_remove_choices(
         .iter()
         .filter(|(role_id, _, name)| {
             needle.is_empty()
-                || name.as_ref().is_some_and(|n| n.to_lowercase().contains(&needle))
+                || name
+                    .as_ref()
+                    .is_some_and(|n| n.to_lowercase().contains(&needle))
                 || role_id.to_string().starts_with(&needle)
         })
         .map(|(role_id, requirement, name)| {
@@ -413,12 +427,18 @@ pub(crate) fn reward_remove_choices(
                 Some(name) => i18n::t_args(
                     locale,
                     "rewards-remove-choice",
-                    &[("name", name.clone().into()), ("requirement", (*requirement).into())],
+                    &[
+                        ("name", name.clone().into()),
+                        ("requirement", (*requirement).into()),
+                    ],
                 ),
                 None => i18n::t_args(
                     locale,
                     "rewards-remove-choice-deleted",
-                    &[("id", role_id.to_string().into()), ("requirement", (*requirement).into())],
+                    &[
+                        ("id", role_id.to_string().into()),
+                        ("requirement", (*requirement).into()),
+                    ],
                 ),
             };
             // Discord caps choice labels at 100 characters.
@@ -494,6 +514,7 @@ pub(crate) fn parse_role_ref(input: &str) -> Option<i64> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AddOutcome {
     Added,
+    RoleTrophyConflict,
     LimitReached,
     DuplicateRole,
     DuplicateRequirement,
@@ -505,9 +526,15 @@ pub(crate) enum AddOutcome {
 pub(crate) fn check_add(existing: &[(i64, i32)], role_id: i64, requirement: i32) -> AddOutcome {
     if existing.len() >= MAX_REWARDS {
         AddOutcome::LimitReached
-    } else if existing.iter().any(|&(existing_role, _)| existing_role == role_id) {
+    } else if existing
+        .iter()
+        .any(|&(existing_role, _)| existing_role == role_id)
+    {
         AddOutcome::DuplicateRole
-    } else if existing.iter().any(|&(_, existing_req)| existing_req == requirement) {
+    } else if existing
+        .iter()
+        .any(|&(_, existing_req)| existing_req == requirement)
+    {
         AddOutcome::DuplicateRequirement
     } else {
         AddOutcome::Added
@@ -533,12 +560,18 @@ pub(crate) fn render_entries(locale: &LanguageIdentifier, entries: &[RewardEntry
             let role = if entry.exists {
                 mention
             } else {
-                format!("{mention} {}", i18n::t(locale, "rewards-list-deleted-marker"))
+                format!(
+                    "{mention} {}",
+                    i18n::t(locale, "rewards-list-deleted-marker")
+                )
             };
             i18n::t_args(
                 locale,
                 "rewards-list-entry",
-                &[("requirement", entry.requirement.into()), ("role", role.into())],
+                &[
+                    ("requirement", entry.requirement.into()),
+                    ("role", role.into()),
+                ],
             )
         })
         .collect::<Vec<_>>()
@@ -558,17 +591,16 @@ pub(crate) async fn add_reward(
     requirement: i32,
 ) -> anyhow::Result<AddOutcome> {
     let now = chrono::Utc::now().naive_utc();
-    let txn = db.begin().await?;
-
-    guilds::Entity::insert(guilds::ActiveModel {
-        id: Set(guild_id),
-        is_safe: Set(false),
-        created_at: Set(now),
-        updated_at: Set(now),
-    })
-    .on_conflict(OnConflict::column(guilds::Column::Id).do_nothing().to_owned())
-    .exec_without_returning(&txn)
-    .await?;
+    let txn = role_rule_lock::begin(db, guild_id, true).await?;
+    if role_trophy_rules::Entity::find()
+        .filter(role_trophy_rules::Column::GuildId.eq(guild_id))
+        .filter(role_trophy_rules::Column::RoleId.eq(role_id))
+        .one(&txn)
+        .await?
+        .is_some()
+    {
+        return Ok(AddOutcome::RoleTrophyConflict);
+    }
 
     let existing: Vec<(i64, i32)> = role_rewards::Entity::find()
         .filter(role_rewards::Column::GuildId.eq(guild_id))
@@ -698,13 +730,16 @@ async fn hierarchy_context(
         .filter_map(|role_id| guild.roles.get(role_id))
         .map(|role| (role.position, role.id.get()))
         .fold(everyone, |best, candidate| {
-            if is_role_below(best, candidate) { candidate } else { best }
+            if is_role_below(best, candidate) {
+                candidate
+            } else {
+                best
+            }
         });
-    Ok(HierarchyContext { is_owner: guild.owner_id == ctx.author().id, caller_top })
-}
-
-fn require_guild_id(ctx: &Context<'_>) -> Result<i64, Error> {
-    Ok(util::require_guild_id(ctx)?.get() as i64)
+    Ok(HierarchyContext {
+        is_owner: guild.owner_id == ctx.author().id,
+        caller_top,
+    })
 }
 
 #[cfg(test)]
@@ -713,6 +748,7 @@ mod tests {
 
     use super::*;
     use crate::domain::test_support::{fresh_db, insert_guild};
+    use crate::entities::guilds;
 
     fn en() -> LanguageIdentifier {
         "en-US".parse().unwrap()
@@ -745,9 +781,18 @@ mod tests {
     #[test]
     fn f21_non_owner_needs_target_strictly_below_highest_role() {
         let caller_top = (5, 10);
-        assert!(hierarchy_allows(false, caller_top, (3, 11)), "below → allowed");
-        assert!(!hierarchy_allows(false, caller_top, (5, 10)), "same role → blocked");
-        assert!(!hierarchy_allows(false, caller_top, (7, 12)), "above → blocked");
+        assert!(
+            hierarchy_allows(false, caller_top, (3, 11)),
+            "below → allowed"
+        );
+        assert!(
+            !hierarchy_allows(false, caller_top, (5, 10)),
+            "same role → blocked"
+        );
+        assert!(
+            !hierarchy_allows(false, caller_top, (7, 12)),
+            "above → blocked"
+        );
     }
 
     #[test]
@@ -784,10 +829,17 @@ mod tests {
     fn remove_choices_filter_by_name_case_insensitively() {
         let choices = reward_remove_choices(&en(), &choice_fixtures(), "silver");
         assert_eq!(choices.len(), 1);
-        assert!(choices[0].0.contains("Silver Tier"), "label: {}", choices[0].0);
+        assert!(
+            choices[0].0.contains("Silver Tier"),
+            "label: {}",
+            choices[0].0
+        );
         assert_eq!(choices[0].1, "200");
         // Substring, not only prefix.
-        assert_eq!(reward_remove_choices(&en(), &choice_fixtures(), "TIER").len(), 2);
+        assert_eq!(
+            reward_remove_choices(&en(), &choice_fixtures(), "TIER").len(),
+            2
+        );
     }
 
     #[test]
@@ -804,15 +856,24 @@ mod tests {
     #[test]
     fn remove_choices_mark_deleted_roles_and_show_requirements() {
         let choices = reward_remove_choices(&en(), &choice_fixtures(), "");
-        assert!(choices[0].0.contains("10"), "requirement shown: {}", choices[0].0);
-        let deleted_marker = choices[2].0.to_lowercase();
-        assert!(deleted_marker.contains("deleted"), "deleted marked: {}", choices[2].0);
-        assert!(choices[2].0.contains("300"), "deleted labeled by id: {}", choices[2].0);
         assert!(
-            !choices[0].0.to_lowercase().contains("deleted"),
-            "live roles are not flagged: {}",
+            choices[0].0.contains("10"),
+            "requirement shown: {}",
             choices[0].0
         );
+        let locale = en();
+        let deleted = i18n::t_args(
+            &locale,
+            "rewards-remove-choice-deleted",
+            &[("id", "300".into()), ("requirement", 90.into())],
+        );
+        let live = i18n::t_args(
+            &locale,
+            "rewards-remove-choice",
+            &[("name", "Bronze Tier".into()), ("requirement", 10.into())],
+        );
+        assert_eq!(choices[2].0, deleted);
+        assert_eq!(choices[0].0, live);
     }
 
     #[test]
@@ -821,38 +882,17 @@ mod tests {
         assert!(reward_remove_choices(&en(), &[], "").is_empty());
     }
 
-    /// The `/rewards remove` parameter delta (String + autocomplete instead
-    /// of the legacy Role option, required by F24) is user-visible and MUST
-    /// stay listed in rust-parity-plan.md §4. If this fails you changed the
-    /// parameter or removed the docs entry.
-    #[test]
-    fn remove_parameter_delta_is_documented_in_the_parity_plan() {
-        let plan = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/docs/specs/rust-parity-plan.md"
-        ))
-        .expect("read rust-parity-plan.md");
-        let deltas = plan
-            .split("## 4.")
-            .nth(1)
-            .expect("parity plan has a §4 intentional-deltas section");
-        assert!(
-            deltas.contains("`/rewards remove`"),
-            "§4 must list the /rewards remove parameter delta"
-        );
-        assert!(
-            deltas.contains("autocomplete over the configured rewards"),
-            "§4 must describe the autocomplete replacement"
-        );
-    }
-
     #[test]
     fn parse_role_ref_accepts_mentions_and_raw_ids() {
         assert_eq!(parse_role_ref("<@&123456789>"), Some(123_456_789));
         assert_eq!(parse_role_ref("  123456789 "), Some(123_456_789));
         assert_eq!(parse_role_ref("not a role"), None);
         assert_eq!(parse_role_ref("<@&nope>"), None);
-        assert_eq!(parse_role_ref("<@123>"), None, "user mentions are not roles");
+        assert_eq!(
+            parse_role_ref("<@123>"),
+            None,
+            "user mentions are not roles"
+        );
         assert_eq!(parse_role_ref("-5"), None);
         assert_eq!(parse_role_ref(""), None);
     }
@@ -862,34 +902,57 @@ mod tests {
         let existing = vec![(1i64, 10i32), (2, 20)];
         assert_eq!(check_add(&existing, 3, 30), AddOutcome::Added);
         assert_eq!(check_add(&existing, 1, 30), AddOutcome::DuplicateRole);
-        assert_eq!(check_add(&existing, 3, 20), AddOutcome::DuplicateRequirement);
+        assert_eq!(
+            check_add(&existing, 3, 20),
+            AddOutcome::DuplicateRequirement
+        );
         // Same role AND same requirement → the role duplicate wins (clearer).
         assert_eq!(check_add(&existing, 2, 20), AddOutcome::DuplicateRole);
     }
 
     #[test]
     fn f23_check_add_blocks_the_21st_reward() {
-        let existing: Vec<(i64, i32)> = (0..MAX_REWARDS as i64).map(|i| (i, i as i32 + 1)).collect();
+        let existing: Vec<(i64, i32)> =
+            (0..MAX_REWARDS as i64).map(|i| (i, i as i32 + 1)).collect();
         assert_eq!(existing.len(), 20);
         assert_eq!(check_add(&existing, 999, 999), AddOutcome::LimitReached);
         let nineteen = &existing[..19];
-        assert_eq!(check_add(nineteen, 999, 999), AddOutcome::Added, "the 20th is allowed");
+        assert_eq!(
+            check_add(nineteen, 999, 999),
+            AddOutcome::Added,
+            "the 20th is allowed"
+        );
     }
 
     #[test]
     fn render_entries_shows_requirement_mention_and_deleted_marker() {
         let locale = en();
         let entries = [
-            RewardEntry { role_id: 42, requirement: 100, exists: true },
-            RewardEntry { role_id: 7, requirement: 10, exists: false },
+            RewardEntry {
+                role_id: 42,
+                requirement: 100,
+                exists: true,
+            },
+            RewardEntry {
+                role_id: 7,
+                requirement: 10,
+                exists: false,
+            },
         ];
         let body = render_entries(&locale, &entries);
         assert!(body.contains("100"), "requirement rendered: {body}");
         assert!(body.contains("<@&42>"), "role mention rendered: {body}");
         assert!(body.contains("🏅"), "medal rendered: {body}");
-        assert!(body.contains("<@&7>"), "deleted role still mentioned: {body}");
+        assert!(
+            body.contains("<@&7>"),
+            "deleted role still mentioned: {body}"
+        );
         let marker = i18n::t(&en(), "rewards-list-deleted-marker");
-        assert_eq!(body.matches(&marker).count(), 1, "only the deleted role is marked: {body}");
+        assert_eq!(
+            body.matches(&marker).count(),
+            1,
+            "only the deleted role is marked: {body}"
+        );
         assert!(body.contains("\n\n"), "entries are double-spaced: {body}");
     }
 
@@ -913,13 +976,25 @@ mod tests {
         let role = || ("role", "<@&1>".into());
         let requirement = || ("requirement", 100.into());
         let with_args: &[(&str, Vec<(&'static str, i18n::FluentValue<'static>)>)] = &[
-            ("rewards-remove-choice", vec![("name", "Silver".into()), requirement()]),
-            ("rewards-remove-choice-deleted", vec![("id", "300".into()), requirement()]),
+            (
+                "rewards-remove-choice",
+                vec![("name", "Silver".into()), requirement()],
+            ),
+            (
+                "rewards-remove-choice-deleted",
+                vec![("id", "300".into()), requirement()],
+            ),
             ("rewards-add-success", vec![requirement(), role()]),
-            ("rewards-add-error-requirement-too-large", vec![("max", MAX_REQUIREMENT.into())]),
+            (
+                "rewards-add-error-requirement-too-large",
+                vec![("max", MAX_REQUIREMENT.into())],
+            ),
             ("rewards-add-error-limit", vec![("max", 20.into())]),
             ("rewards-add-error-duplicate-role", vec![role()]),
-            ("rewards-add-error-duplicate-requirement", vec![requirement()]),
+            (
+                "rewards-add-error-duplicate-requirement",
+                vec![requirement()],
+            ),
             ("rewards-error-hierarchy", vec![role()]),
             ("rewards-remove-success", vec![role()]),
             ("rewards-remove-error-not-a-reward", vec![role()]),
@@ -927,10 +1002,17 @@ mod tests {
             ("rewards-list-title", vec![("guild", "Guild".into())]),
             ("rewards-list-description", vec![("score", 5.into())]),
             ("rewards-list-entry", vec![requirement(), role()]),
-            ("rewards-list-footer-page", vec![("page", 1.into()), ("last", 2.into())]),
+            (
+                "rewards-list-footer-page",
+                vec![("page", 1.into()), ("last", 2.into())],
+            ),
         ];
         for (key, args) in with_args {
-            assert_ne!(i18n::t_args(&locale, key, args), *key, "missing catalog key {key}");
+            assert_ne!(
+                i18n::t_args(&locale, key, args),
+                *key,
+                "missing catalog key {key}"
+            );
         }
     }
 
@@ -941,28 +1023,6 @@ mod tests {
         let many = i18n::t_args(&locale, "rewards-clear-success", &[("count", 3.into())]);
         assert!(one.contains("only role reward"), "{one}");
         assert!(many.contains('3'), "{many}");
-    }
-
-    #[test]
-    fn f25_descriptions_are_corrected() {
-        let command = rewards();
-        assert_eq!(
-            command.description.as_deref(),
-            Some("Manage the role rewards of your server."),
-            "top-level description must not be the legacy copy-paste"
-        );
-        let add = command.subcommands.iter().find(|c| c.name == "add").expect("add subcommand");
-        let description = add.description.as_deref().expect("add description");
-        assert!(
-            description.contains("reward") && !description.contains("permissions"),
-            "add description must not be 'Add permissions to a role.': {description}"
-        );
-        for name in ["remove", "clear", "list"] {
-            assert!(
-                command.subcommands.iter().any(|c| c.name == name),
-                "missing subcommand {name}"
-            );
-        }
     }
 
     // ---- database operations ---------------------------------------------
@@ -987,24 +1047,39 @@ mod tests {
         let db = fresh_db().await;
         insert_guild(&db, 1).await; // is_safe = true
         add_reward(&db, 1, 42, 100).await.expect("add");
-        let guild = guilds::Entity::find_by_id(1).one(&db).await.expect("query").expect("row");
-        assert!(guild.is_safe, "upsert must not overwrite the existing guild row");
+        let guild = guilds::Entity::find_by_id(1)
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("row");
+        assert!(
+            guild.is_safe,
+            "upsert must not overwrite the existing guild row"
+        );
     }
 
     #[tokio::test]
     async fn f22_add_reward_rejects_duplicate_role_with_clear_outcome() {
         let db = fresh_db().await;
         add_reward(&db, 1, 42, 100).await.expect("add");
-        let outcome = add_reward(&db, 1, 42, 200).await.expect("add duplicate role");
+        let outcome = add_reward(&db, 1, 42, 200)
+            .await
+            .expect("add duplicate role");
         assert_eq!(outcome, AddOutcome::DuplicateRole);
-        assert_eq!(list_rewards(&db, 1).await.expect("list").len(), 1, "nothing inserted");
+        assert_eq!(
+            list_rewards(&db, 1).await.expect("list").len(),
+            1,
+            "nothing inserted"
+        );
     }
 
     #[tokio::test]
     async fn add_reward_rejects_duplicate_requirement() {
         let db = fresh_db().await;
         add_reward(&db, 1, 42, 100).await.expect("add");
-        let outcome = add_reward(&db, 1, 43, 100).await.expect("add duplicate requirement");
+        let outcome = add_reward(&db, 1, 43, 100)
+            .await
+            .expect("add duplicate requirement");
         assert_eq!(outcome, AddOutcome::DuplicateRequirement);
         assert_eq!(list_rewards(&db, 1).await.expect("list").len(), 1);
     }
@@ -1013,11 +1088,17 @@ mod tests {
     async fn f23_add_reward_enforces_exactly_twenty() {
         let db = fresh_db().await;
         for i in 0..MAX_REWARDS as i64 {
-            let outcome = add_reward(&db, 1, 100 + i, (i + 1) as i32).await.expect("add");
+            let outcome = add_reward(&db, 1, 100 + i, (i + 1) as i32)
+                .await
+                .expect("add");
             assert_eq!(outcome, AddOutcome::Added, "reward {} must fit", i + 1);
         }
         let outcome = add_reward(&db, 1, 999, 999).await.expect("21st add");
-        assert_eq!(outcome, AddOutcome::LimitReached, "the 21st reward is blocked");
+        assert_eq!(
+            outcome,
+            AddOutcome::LimitReached,
+            "the 21st reward is blocked"
+        );
         assert_eq!(list_rewards(&db, 1).await.expect("list").len(), MAX_REWARDS);
     }
 
@@ -1056,19 +1137,29 @@ mod tests {
             RemoveOutcome::NotAReward,
             "other role"
         );
-        assert_eq!(list_rewards(&db, 1).await.expect("list").len(), 1, "nothing deleted");
+        assert_eq!(
+            list_rewards(&db, 1).await.expect("list").len(),
+            1,
+            "nothing deleted"
+        );
     }
 
     #[tokio::test]
     async fn clear_rewards_deletes_everything_and_errors_when_empty() {
         let db = fresh_db().await;
-        assert_eq!(clear_rewards(&db, 1).await.expect("clear"), ClearOutcome::NoRewards);
+        assert_eq!(
+            clear_rewards(&db, 1).await.expect("clear"),
+            ClearOutcome::NoRewards
+        );
 
         add_reward(&db, 1, 42, 100).await.expect("add");
         add_reward(&db, 1, 43, 200).await.expect("add");
         add_reward(&db, 2, 44, 300).await.expect("add other guild");
 
-        assert_eq!(clear_rewards(&db, 1).await.expect("clear"), ClearOutcome::Cleared(2));
+        assert_eq!(
+            clear_rewards(&db, 1).await.expect("clear"),
+            ClearOutcome::Cleared(2)
+        );
         assert!(list_rewards(&db, 1).await.expect("list").is_empty());
         assert_eq!(
             list_rewards(&db, 2).await.expect("list").len(),

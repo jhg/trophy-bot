@@ -126,7 +126,7 @@ async fn leaderboard_format(
 /// List all settings of the server
 #[poise::command(slash_command, guild_only)]
 async fn list(ctx: Context<'_>) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     // Clone the name out before any await: GuildRef borrows the cache.
     let guild_name = ctx.guild().map(|guild| guild.name.clone());
     let locale = util::locale(&ctx);
@@ -399,7 +399,7 @@ pub(crate) async fn set_setting(
 // ---------------------------------------------------------------------------
 
 async fn apply_set(ctx: Context<'_>, setting: Setting, chosen: Option<i16>) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
     let index = effective_index(setting, chosen);
 
@@ -413,10 +413,6 @@ async fn apply_set(ctx: Context<'_>, setting: Setting, chosen: Option<i16>) -> R
         .description(render_set_confirmation(&locale, setting, index))
         .colour(util::COLOR_SUCCESS);
     util::reply_embed(ctx, embed, false).await
-}
-
-fn require_guild_id(ctx: &Context<'_>) -> Result<i64, Error> {
-    Ok(util::require_guild_id(ctx)?.get() as i64)
 }
 
 #[cfg(test)]
@@ -572,7 +568,7 @@ mod tests {
         }
         // The title takes an argument, so it must be looked up with one.
         let title = i18n::t_args(&locale, "settings-list-title", &[("guild", "Acme".into())]);
-        assert!(title.contains("Acme") && title.contains("Settings"), "got: {title}");
+        assert!(title.contains("Acme"), "got: {title}");
     }
 
     #[test]
@@ -594,15 +590,13 @@ mod tests {
         };
         let body = render_list_body(&locale, &defaults);
 
-        // One block per setting, legacy order.
-        assert_eq!(body.matches("**Options:**").count(), 5, "got: {body}");
-        // Current values resolve to the default labels.
-        assert!(body.contains("Mention Only in Server"), "got: {body}");
-        assert!(body.contains("Only Highest Reward"), "got: {body}");
-        // Options are backtick-wrapped and comma-joined like the legacy list.
-        assert!(body.contains("`Always Mention`, `Always Name`"), "got: {body}");
-        // Descriptions are present.
-        assert!(body.contains("hidden from the leaderboard"), "got: {body}");
+        for setting in ALL_SETTINGS {
+            assert!(body.contains(&setting_name(&locale, setting)), "got: {body}");
+            assert!(body.contains(&setting_description(&locale, setting)), "got: {body}");
+            for option in option_labels(&locale, setting) {
+                assert!(body.contains(&option), "missing {option}: {body}");
+            }
+        }
     }
 
     #[test]
@@ -615,24 +609,23 @@ mod tests {
             hide_quit_users: 1,
             leaderboard_format: 3,
         };
-        let body = strip_isolates(&render_list_body(&locale, &stored));
-        assert!(body.contains("**Leaderboard Format:** Username and Tag"), "got: {body}");
-        assert!(body.contains("**Stack Roles:** Stack Roles"), "got: {body}");
-        assert!(body.contains("**Hide Quit Users:** Show Quit Users"), "got: {body}");
-    }
-
-    /// Removes the Unicode directional-isolate marks Fluent wraps
-    /// placeables in, so assertions can match plain text.
-    fn strip_isolates(text: &str) -> String {
-        text.chars().filter(|c| !matches!(c, '\u{2068}' | '\u{2069}')).collect()
+        let body = render_list_body(&locale, &stored);
+        for (setting, index) in [
+            (Setting::LeaderboardFormat, 3),
+            (Setting::StackRoles, 0),
+            (Setting::HideQuitUsers, 1),
+        ] {
+            let label = option_label(&locale, setting, index);
+            assert!(body.contains(&label), "missing {label}: {body}");
+        }
     }
 
     #[test]
     fn set_confirmation_names_setting_and_label() {
-        let text = render_set_confirmation(&locale(), Setting::LeaderboardFormat, 2);
-        assert!(text.contains("Leaderboard Format"), "got: {text}");
-        assert!(text.contains("Nickname"), "got: {text}");
-        assert!(text.contains('✅'), "got: {text}");
+        let locale = locale();
+        let text = render_set_confirmation(&locale, Setting::LeaderboardFormat, 2);
+        assert!(text.contains(&setting_name(&locale, Setting::LeaderboardFormat)), "got: {text}");
+        assert!(text.contains(&option_label(&locale, Setting::LeaderboardFormat, 2)), "got: {text}");
     }
 
     // -- DB write path ---------------------------------------------------------

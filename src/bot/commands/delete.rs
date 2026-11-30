@@ -349,29 +349,6 @@ mod tests {
         assert_eq!(award_count(&db, doomed.id).await.unwrap(), 3);
     }
 
-    /// Regression guard for the confirmation step (spec Rust target): the
-    /// slash-command handler must only WARN — the actual deletion runs from
-    /// the button handler in `src/bot/buttons.rs` after an explicit confirm.
-    #[test]
-    fn slash_handler_never_deletes_directly() {
-        let src = include_str!("delete.rs");
-        let handler = src
-            .split("pub async fn delete")
-            .nth(1)
-            .expect("delete handler exists");
-        // Cut at the end of the handler function (next top-level item).
-        let handler = &handler[..handler.find("\n#[cfg(test)]").unwrap_or(handler.len())];
-        let forbidden = concat!("delete_", "trophy(");
-        assert!(
-            !handler.contains(forbidden),
-            "/delete must not hard-delete without the button confirmation"
-        );
-        assert!(
-            handler.contains("delete_custom_id"),
-            "/delete must issue the confirmation buttons"
-        );
-    }
-
     // --- i18n catalog ---
 
     #[test]

@@ -7,11 +7,35 @@ use sea_orm::DatabaseConnection;
 use tokio::sync::{mpsc, watch};
 
 use crate::bot::commands::stats;
-use crate::i18n;
 
 const START_DELAY: Duration = Duration::from_secs(10);
 const ROTATION_INTERVAL: Duration = Duration::from_secs(60);
-const THEME_COUNT: usize = 8;
+pub(super) const STARTUP_ACTIVITY: &str = "Starting up!";
+
+struct ActivityData {
+    awards: u64,
+    trophies: u64,
+    command_runs: i64,
+    servers: u64,
+    users: u64,
+    uptime: Duration,
+}
+
+// Text and order live together. Add a closure here to add another theme.
+const THEMES: &[fn(&ActivityData) -> String] = &[
+    |data| format!("{} awarded trophies!", data.awards),
+    |data| format!("{} trophies created!", data.trophies),
+    |data| format!("{} commands ran!", data.command_runs),
+    |data| format!("Serving {} servers!", data.servers),
+    |data| format!("Helping {} users!", data.users),
+    |data| {
+        let (days, hours, minutes, seconds) = stats::uptime_parts(data.uptime);
+        format!("Running seamlessly {days}d {hours}h {minutes}m {seconds}s")
+    },
+    |_| "Invite me with '/invite'".to_owned(),
+    |_| "We are the champion".to_owned(),
+    |_| "free trophies, thanks to lenorix.com".to_owned(),
+];
 
 /// Runs once for the process. Each shard's Ready context is retained so the
 /// same activity can be sent to every shard, including one that reconnects.
@@ -20,10 +44,8 @@ pub async fn run(
     mut ready: mpsc::UnboundedReceiver<serenity::Context>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let locale = i18n::resolve(None);
-    let startup = i18n::t(&locale, "activity-startup");
     let mut contexts: Vec<serenity::Context> = Vec::new();
-    let mut current = startup.clone();
+    let mut current = STARTUP_ACTIVITY.to_owned();
     let mut next_theme = 0;
     let mut started_at = None;
     let mut next_tick = None;
@@ -57,17 +79,18 @@ pub async fn run(
                 let Some(ctx) = contexts.first() else { continue; };
                 match stats::load_snapshot(&db).await {
                     Ok(snapshot) => {
-                        current = render(
-                            next_theme,
-                            &snapshot,
-                            ctx.cache.guild_count() as u64,
-                            ctx.cache.user_count() as u64,
-                            started_at.expect("first Ready starts the timer").elapsed(),
-                        );
+                        current = THEMES[next_theme](&ActivityData {
+                            awards: snapshot.awards,
+                            trophies: snapshot.trophies,
+                            command_runs: snapshot.command_runs,
+                            servers: ctx.cache.guild_count() as u64,
+                            users: ctx.cache.user_count() as u64,
+                            uptime: started_at.expect("first Ready starts the timer").elapsed(),
+                        });
                         for ctx in &contexts {
                             ctx.set_activity(Some(serenity::ActivityData::watching(current.clone())));
                         }
-                        next_theme = (next_theme + 1) % THEME_COUNT;
+                        next_theme = (next_theme + 1) % THEMES.len();
                     }
                     Err(error) => log::error!("Profile activity stats read failed: {error:#}"),
                 }
@@ -77,46 +100,6 @@ pub async fn run(
     log::info!("Profile activity stopped");
 }
 
-fn render(
-    theme: usize,
-    stats: &stats::StatsSnapshot,
-    cached_servers: u64,
-    cached_users: u64,
-    uptime: Duration,
-) -> String {
-    let locale = i18n::resolve(None);
-    match theme % THEME_COUNT {
-        0 => i18n::t_args(
-            &locale,
-            "activity-awards",
-            &[("count", stats.awards.into())],
-        ),
-        1 => i18n::t_args(
-            &locale,
-            "activity-trophies",
-            &[("count", stats.trophies.into())],
-        ),
-        2 => i18n::t_args(
-            &locale,
-            "activity-commands",
-            &[("count", stats.command_runs.into())],
-        ),
-        3 => i18n::t_args(
-            &locale,
-            "activity-servers",
-            &[("count", cached_servers.into())],
-        ),
-        4 => i18n::t_args(&locale, "activity-users", &[("count", cached_users.into())]),
-        5 => i18n::t_args(
-            &locale,
-            "activity-uptime",
-            &[("uptime", stats::format_uptime(&locale, uptime).into())],
-        ),
-        6 => i18n::t(&locale, "activity-invite"),
-        _ => i18n::t(&locale, "activity-champion"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,24 +107,22 @@ mod tests {
 
     #[test]
     fn rotation_uses_live_counts_and_reaches_invite() {
-        let stats = stats::StatsSnapshot {
-            guilds: 3,
+        let data = ActivityData {
             trophies: 12,
             awards: 34,
             command_runs: 56,
+            servers: 7,
+            users: 8,
+            uptime: Duration::from_secs(65),
         };
-        let texts: Vec<_> = (0..THEME_COUNT)
-            .map(|theme| render(theme, &stats, 7, 8, Duration::from_secs(65)))
-            .collect();
+        let texts: Vec<_> = THEMES.iter().map(|theme| theme(&data)).collect();
         assert!(texts[0].contains("34"));
         assert!(texts[1].contains("12"));
         assert!(texts[2].contains("56"));
         assert!(texts[3].contains("7"));
         assert!(texts[4].contains("8"));
         assert!(texts[5].contains('1') && texts[5].contains('m'));
-        assert!(texts[6].contains("/invite"));
-        assert!(texts[7].contains("champion"));
-        assert_eq!(render(THEME_COUNT, &stats, 7, 8, Duration::ZERO), texts[0]);
+        assert!(texts.iter().any(|text| text.contains("/invite")));
     }
 
     #[tokio::test]

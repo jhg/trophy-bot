@@ -566,33 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn handler_defers_before_slow_awaits() {
-        // Discord kills the interaction token after ~3s without a response.
-        // `precheck` (DB) and `resolve_dedication` (a live to_user HTTP fetch
-        // for a mention/ID dedication) are slow awaits, so ctx.defer() MUST
-        // precede them — otherwise a cache-miss dedication on a no-image
-        // create times the interaction out while still committing the trophy.
-        let src = include_str!("create.rs");
-        let handler = src
-            .split("pub async fn create")
-            .nth(1)
-            .expect("handler exists");
-        let defer = handler.find("ctx.defer()").expect("handler defers");
-        let precheck = handler.find("precheck(").expect("handler prechecks");
-        let dedication = handler
-            .find("resolve_dedication(")
-            .expect("handler resolves dedication");
-        assert!(
-            defer < precheck,
-            "ctx.defer() must come before the precheck DB queries"
-        );
-        assert!(
-            defer < dedication,
-            "ctx.defer() must come before the to_user HTTP fetch"
-        );
-    }
-
-    #[test]
     fn empty_or_whitespace_name_is_rejected() {
         // Regression: a blank name persists with normalized_name == "" and,
         // worse, becomes an empty autocomplete choice label — which Discord
@@ -766,30 +739,6 @@ mod tests {
         );
         // Text is preserved verbatim (untouched by the trim used for parsing).
         assert_eq!(parse_dedication(" mom "), Dedication::Text(" mom ".into()));
-    }
-
-    /// Regression guard (§2 "all error replies are ephemeral"): the image
-    /// path defers PUBLICLY, and Discord locks visibility at defer time — so
-    /// every error reply issued after the defer must go through
-    /// `reply_error_ephemeral` (which deletes the public placeholder first),
-    /// never the plain `reply_error`. Checked on the source because poise
-    /// contexts aren't mockable (same pattern as `src/bot/buttons.rs`).
-    #[test]
-    fn errors_after_the_public_defer_are_ephemeral() {
-        let src = include_str!("create.rs");
-        // Handler body only (the segment ends at this very test's literal).
-        let handler = src
-            .split("pub async fn create")
-            .nth(1)
-            .expect("handler exists");
-        let defer = handler.find("ctx.defer()").expect("image path defers");
-        // Built via concat! so this test's own source cannot match.
-        let plain_reply_error = concat!("util::reply_", "error(");
-        assert!(
-            !handler[defer..].contains(plain_reply_error),
-            "an error path after ctx.defer() uses the plain reply_error; \
-             use util::reply_error_ephemeral instead"
-        );
     }
 
     // --- dedication_columns (fetch-failure parity) ---

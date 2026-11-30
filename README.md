@@ -71,9 +71,9 @@ The bot shuts down gracefully on `docker stop` (SIGTERM).
 ## Development
 
 * `cargo test` — full suite (no external services or production data needed).
-* Documentation index: [docs/README.md](docs/README.md). Contributions follow [CONTRIBUTING.md](CONTRIBUTING.md).
+* Documentation index: [docs/README.md](docs/README.md). Development rules live in [AGENTS.md](AGENTS.md).
 
-Bot logs use INFO by default; set `DEBUG=true` or pass `--debug` for more detail. Long Discord IDs
+Bot logs use WARN by default; set `DEBUG=true` or pass `--debug` for more detail. Long Discord IDs
 are replaced with process-local aliases such as `[id:…]`, so related log lines
 can be followed during one run without recording the raw server or user ID.
 

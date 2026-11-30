@@ -4,16 +4,17 @@
 //! - F18: the target's display name comes from the interaction's resolved
 //!   `User` object (global name → username), so the legacy "undefined's
 //!   Trophies" fetch-failure bug cannot happen.
-//! - F19: viewers with Manage Guild (or Administrator) always see unused
-//!   trophies regardless of the `hide_unused_trophies` setting — the
-//!   documented INTENT, which was dead code in the Node.js bot.
+//! - Public guild pages use one visibility rule for every viewer, including
+//!   button presses, so navigation cannot expose hidden trophies.
 //! - F20: n/a here — orphaned award IDs are impossible thanks to the FK on
 //!   `user_trophies.trophy_id`, so the list and the total always agree.
 
 use poise::serenity_prelude as serenity;
 use sea_orm::sea_query::{Alias, Expr, ExprTrait, Order, Query};
 use sea_orm::{ConnectionTrait, DbErr};
+use uuid::Uuid;
 
+use crate::bot::Data;
 use crate::bot::util::{self, paginate};
 use crate::bot::{Context, Error};
 use crate::domain::queries;
@@ -23,6 +24,119 @@ use crate::i18n;
 
 /// Rows per page, both subcommands (legacy `getPage(list, 10, page)`).
 pub const PER_PAGE: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListKind {
+    Guild,
+    User(u64),
+    Holders(Uuid),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Navigation {
+    pub kind: ListKind,
+    pub page: usize,
+    pub next: bool,
+    pub locale: String,
+}
+
+impl Navigation {
+    pub fn custom_id(&self) -> String {
+        let kind = match self.kind {
+            ListKind::Guild => "g".to_owned(),
+            ListKind::User(id) => format!("u{id}"),
+            ListKind::Holders(id) => format!("h{}", id.simple()),
+        };
+        format!(
+            "tpg:2:{}:{kind}:{}:{}",
+            self.locale,
+            self.page,
+            if self.next { "n" } else { "p" }
+        )
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        let mut parts = id.split(':');
+        if parts.next()? != "tpg" || parts.next()? != "2" {
+            return None;
+        }
+        let locale = parts.next()?.to_owned();
+        if locale.is_empty()
+            || locale.len() > 35
+            || locale.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        {
+            return None;
+        }
+        let kind = match parts.next()? {
+            "g" => ListKind::Guild,
+            value if value.starts_with('u') => ListKind::User(value[1..].parse().ok()?),
+            value => ListKind::Holders(Uuid::parse_str(value.strip_prefix('h')?).ok()?),
+        };
+        let page = parts.next()?.parse().ok()?;
+        if page == 0 {
+            return None;
+        }
+        let next = match parts.next()? {
+            "n" => true,
+            "p" => false,
+            _ => return None,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            kind,
+            page,
+            next,
+            locale,
+        })
+    }
+
+    pub fn destination(&self) -> usize {
+        if self.next {
+            self.page.saturating_add(1)
+        } else {
+            self.page.saturating_sub(1).max(1)
+        }
+    }
+}
+
+pub(crate) fn navigation_components(
+    kind: ListKind,
+    page: usize,
+    last: usize,
+    locale: &i18n::LanguageIdentifier,
+) -> Vec<serenity::CreateActionRow> {
+    if last <= 1 {
+        return vec![];
+    }
+    vec![serenity::CreateActionRow::Buttons(vec![
+        serenity::CreateButton::new(
+            Navigation {
+                kind,
+                page,
+                next: false,
+                locale: locale.to_string(),
+            }
+            .custom_id(),
+        )
+        .emoji('◀')
+        .style(serenity::ButtonStyle::Secondary)
+        .disabled(page <= 1),
+        serenity::CreateButton::new(
+            Navigation {
+                kind,
+                page,
+                next: true,
+                locale: locale.to_string(),
+            }
+            .custom_id(),
+        )
+        .emoji('▶')
+        .style(serenity::ButtonStyle::Secondary)
+        .disabled(page >= last),
+    ])]
+}
 
 /// See a list of trophies.
 #[poise::command(
@@ -43,24 +157,58 @@ async fn user(
     #[description = "User to check trophies"] user: Option<serenity::User>,
     #[description = "Page to look at"] page: Option<i64>,
 ) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let target = user.as_ref().unwrap_or_else(|| ctx.author());
     let target_id = i64::try_from(target.id.get())?;
-    let db = &ctx.data().db;
     let locale = util::locale(&ctx);
+    let title = i18n::t_args(
+        &locale,
+        "trophies-user-title",
+        &[(
+            "name",
+            target.global_name.as_deref().unwrap_or(&target.name)
+                .to_string()
+                .into(),
+        )],
+    );
+    let (embed, components) = render_user(
+        ctx.data(),
+        guild_id,
+        target_id,
+        title,
+        &locale,
+        page.unwrap_or(1),
+    )
+    .await?;
+    ctx.send(
+        poise::CreateReply::default()
+            .embed(embed)
+            .components(components),
+    )
+    .await?;
+    Ok(())
+}
 
-    let rows = user_trophy_rows(db, guild_id, target_id).await?;
-    let score = queries::user_score(db, guild_id, target_id).await?;
-    let (slice, current, last) = paginate(&rows, PER_PAGE, page.unwrap_or(1));
+pub(crate) async fn render_user(
+    data: &Data,
+    guild_id: i64,
+    target_id: i64,
+    title: String,
+    locale: &i18n::LanguageIdentifier,
+    page: i64,
+) -> Result<(serenity::CreateEmbed, Vec<serenity::CreateActionRow>), Error> {
+    let rows = user_trophy_rows(&data.db, guild_id, target_id).await?;
+    let score = queries::user_score(&data.db, guild_id, target_id).await?;
+    let (slice, current, last) = paginate(&rows, PER_PAGE, page);
 
     let body = if slice.is_empty() {
-        i18n::t(&locale, "trophies-user-empty")
+        i18n::t(locale, "trophies-user-empty")
     } else {
         slice
             .iter()
             .map(|row| {
                 i18n::t_args(
-                    &locale,
+                    locale,
                     "trophies-user-row",
                     &[
                         ("emoji", row.emoji.clone().into()),
@@ -74,20 +222,18 @@ async fn user(
             .join("\n")
     };
 
-    let title = i18n::t_args(
-        &locale,
-        "trophies-user-title",
-        &[("name", display_name(target.global_name.as_deref(), &target.name).to_string().into())],
-    );
-    let total = i18n::t_args(&locale, "trophies-user-total", &[("score", score.into())]);
+    let total = i18n::t_args(locale, "trophies-user-total", &[("score", score.into())]);
     let embed = serenity::CreateEmbed::new()
         .title(title)
         .description(format!("{total}\n\n{body}"))
         .colour(util::COLOR_MAIN)
         .footer(serenity::CreateEmbedFooter::new(page_footer(
-            &locale, current, last,
+            locale, current, last,
         )));
-    util::reply_embed(ctx, embed, false).await
+    Ok((
+        embed,
+        navigation_components(ListKind::User(target_id as u64), current, last, locale),
+    ))
 }
 
 /// Show the trophies any guild has.
@@ -96,33 +242,42 @@ async fn guild(
     ctx: Context<'_>,
     #[description = "Page to look at"] page: Option<i64>,
 ) -> Result<(), Error> {
-    let guild_id = require_guild_id(&ctx)?;
-    let db = &ctx.data().db;
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
+    let (embed, components) =
+        render_guild(ctx.data(), guild_id, &locale, page.unwrap_or(1)).await?;
+    ctx.send(
+        poise::CreateReply::default()
+            .embed(embed)
+            .components(components),
+    )
+    .await?;
+    Ok(())
+}
 
-    let all = guild_trophy_rows(db, guild_id).await?;
-    let hide_setting = settings::get_setting(db, guild_id, Setting::HideUnusedTrophies).await?;
-    // F19: Manage Guild (or Administrator) viewers are exempt from hiding.
-    let is_manager = ctx
-        .author_member()
-        .await
-        .and_then(|member| member.permissions)
-        .is_some_and(|perms| perms.manage_guild() || perms.administrator());
-    let show_unused = shows_unused(hide_setting, is_manager);
+pub(crate) async fn render_guild(
+    data: &Data,
+    guild_id: i64,
+    locale: &i18n::LanguageIdentifier,
+    page: i64,
+) -> Result<(serenity::CreateEmbed, Vec<serenity::CreateActionRow>), Error> {
+    let all = guild_trophy_rows(&data.db, guild_id).await?;
+    let hide_setting =
+        settings::get_setting(&data.db, guild_id, Setting::HideUnusedTrophies).await?;
+    let show_unused = hide_setting != 0;
 
-    let visible: Vec<&GuildTrophyRow> =
-        all.iter().filter(|row| show_unused || row.used).collect();
+    let visible: Vec<&GuildTrophyRow> = all.iter().filter(|row| show_unused || row.used).collect();
     let hidden = all.len() - visible.len();
-    let (slice, current, last) = paginate(&visible, PER_PAGE, page.unwrap_or(1));
+    let (slice, current, last) = paginate(&visible, PER_PAGE, page);
 
     let body = if slice.is_empty() {
-        i18n::t(&locale, "trophies-guild-empty")
+        i18n::t(locale, "trophies-guild-empty")
     } else {
         slice
             .iter()
             .map(|row| {
                 i18n::t_args(
-                    &locale,
+                    locale,
                     "trophies-guild-row",
                     &[
                         ("emoji", row.emoji.clone().into()),
@@ -138,26 +293,29 @@ async fn guild(
     // Spec "Rust target": report both the real created total and, when the
     // unused filter hides some, how many are hidden — no silent mismatch.
     let mut description = i18n::t_args(
-        &locale,
+        locale,
         "trophies-guild-total",
         &[("total", all.len().into())],
     );
     if hidden > 0 {
         description.push('\n');
         description.push_str(&i18n::t_args(
-            &locale,
+            locale,
             "trophies-guild-hidden",
             &[("hidden", hidden.into())],
         ));
     }
     let embed = serenity::CreateEmbed::new()
-        .title(i18n::t(&locale, "trophies-guild-title"))
+        .title(i18n::t(locale, "trophies-guild-title"))
         .description(format!("{description}\n\n{body}"))
         .colour(util::COLOR_MAIN)
         .footer(serenity::CreateEmbedFooter::new(page_footer(
-            &locale, current, last,
+            locale, current, last,
         )));
-    util::reply_embed(ctx, embed, false).await
+    Ok((
+        embed,
+        navigation_components(ListKind::Guild, current, last, locale),
+    ))
 }
 
 /// One aggregated `/trophies user` row: a trophy the user holds, with how
@@ -197,15 +355,10 @@ pub async fn user_trophy_rows(
         .from(user_trophies::Entity)
         .inner_join(
             trophies::Entity,
-            Expr::col(trophy_id)
-                .equals((user_trophies::Entity, user_trophies::Column::TrophyId)),
+            Expr::col(trophy_id).equals((user_trophies::Entity, user_trophies::Column::TrophyId)),
         )
-        .and_where(
-            Expr::col((user_trophies::Entity, user_trophies::Column::GuildId)).eq(guild_id),
-        )
-        .and_where(
-            Expr::col((user_trophies::Entity, user_trophies::Column::UserId)).eq(user_id),
-        )
+        .and_where(Expr::col((user_trophies::Entity, user_trophies::Column::GuildId)).eq(guild_id))
+        .and_where(Expr::col((user_trophies::Entity, user_trophies::Column::UserId)).eq(user_id))
         .group_by_col(trophy_id)
         .order_by((trophies::Entity, trophies::Column::Value), Order::Desc)
         .order_by(trophy_id, Order::Asc)
@@ -238,8 +391,7 @@ pub async fn guild_trophy_rows(
         .expr(Expr::val(1))
         .from(user_trophies::Entity)
         .and_where(
-            Expr::col((user_trophies::Entity, user_trophies::Column::TrophyId))
-                .equals(trophy_id),
+            Expr::col((user_trophies::Entity, user_trophies::Column::TrophyId)).equals(trophy_id),
         )
         .to_owned();
     let stmt = Query::select()
@@ -277,18 +429,6 @@ pub fn value_markup(value: i32) -> String {
     }
 }
 
-/// F19: whether unused trophies are shown to this viewer. Managers always
-/// see them; everyone else follows the setting (0 = Hide, 1 = Show).
-pub fn shows_unused(hide_unused_setting: i16, viewer_is_manager: bool) -> bool {
-    viewer_is_manager || hide_unused_setting != 0
-}
-
-/// F18: display name straight from resolved interaction data — global
-/// display name when set, else the username. Never "undefined".
-pub fn display_name<'a>(global_name: Option<&'a str>, username: &'a str) -> &'a str {
-    global_name.unwrap_or(username)
-}
-
 fn page_footer(locale: &i18n::LanguageIdentifier, page: usize, last: usize) -> String {
     i18n::t_args(
         locale,
@@ -297,12 +437,56 @@ fn page_footer(locale: &i18n::LanguageIdentifier, page: usize, last: usize) -> S
     )
 }
 
-fn require_guild_id(ctx: &Context<'_>) -> Result<i64, Error> {
-    Ok(util::require_guild_id(ctx)?.get() as i64)
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn navigation_round_trips_and_rejects_invalid_ids() {
+        use super::{ListKind, Navigation};
+        for kind in [ListKind::Guild, ListKind::User(42), ListKind::Holders(Uuid::now_v7())] {
+            for next in [false, true] {
+                let navigation = Navigation {
+                    kind,
+                    page: 2,
+                    next,
+                    locale: "es-ES".to_owned(),
+                };
+                assert_eq!(
+                    Navigation::parse(&navigation.custom_id()),
+                    Some(navigation.clone())
+                );
+                assert_eq!(navigation.destination(), if next { 3 } else { 1 });
+            }
+        }
+        for id in [
+            "tpg:2:en-US:g:0:n",
+            "tpg:2::g:1:n",
+            "tpg:2:en-US:uabc:1:n",
+            "tpg:2:en-US:g:1:x",
+            "tpg:2:en-US:g:1:n:extra",
+            "tpg:1:g:1:n",
+        ] {
+            assert_eq!(Navigation::parse(id), None);
+        }
+        assert_eq!(
+            Navigation {
+                kind: ListKind::Guild,
+                page: 1,
+                next: false,
+                locale: "en-US".to_owned(),
+            }
+            .destination(),
+            1
+        );
+    }
+
+    #[test]
+    fn navigation_is_absent_for_a_single_page() {
+        use super::{ListKind, navigation_components};
+        assert!(
+            navigation_components(ListKind::Guild, 1, 1, &crate::i18n::resolve(None)).is_empty()
+        );
+    }
+
     use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
     use uuid::Uuid;
 
@@ -319,28 +503,17 @@ mod tests {
         assert_eq!(value_markup(0), "");
     }
 
-    #[test]
-    fn f19_managers_always_see_unused_trophies() {
-        // Setting 0 = Hide, 1 = Show (default).
-        assert!(shows_unused(0, true), "manager exempt from hiding");
-        assert!(shows_unused(1, true));
-        assert!(!shows_unused(0, false), "non-manager honors Hide");
-        assert!(shows_unused(1, false), "non-manager honors Show");
-    }
-
-    #[test]
-    fn f18_display_name_prefers_global_name_and_never_fails() {
-        assert_eq!(display_name(Some("Ana Display"), "ana123"), "Ana Display");
-        assert_eq!(display_name(None, "ana123"), "ana123");
-    }
-
     // ---- catalog --------------------------------------------------------
 
     #[test]
     fn trophies_messages_exist_in_catalog() {
         let locale = i18n::resolve(None);
         // Keys without variables resolve via plain lookup.
-        for key in ["trophies-user-empty", "trophies-guild-title", "trophies-guild-empty"] {
+        for key in [
+            "trophies-user-empty",
+            "trophies-guild-title",
+            "trophies-guild-empty",
+        ] {
             assert_ne!(i18n::t(&locale, key), key, "missing catalog key {key}");
         }
         // Keys with variables need their arguments supplied.
@@ -348,13 +521,11 @@ mod tests {
         assert!(title.contains("Ana"), "got: {title}");
         let total = i18n::t_args(&locale, "trophies-user-total", &[("score", 17.into())]);
         assert!(total.contains("17"), "got: {total}");
-        let guild_total =
-            i18n::t_args(&locale, "trophies-guild-total", &[("total", 4.into())]);
+        let guild_total = i18n::t_args(&locale, "trophies-guild-total", &[("total", 4.into())]);
         assert!(guild_total.contains('4'), "got: {guild_total}");
         let hidden = i18n::t_args(&locale, "trophies-guild-hidden", &[("hidden", 2.into())]);
         assert!(hidden.contains('2'), "got: {hidden}");
-        let one_hidden =
-            i18n::t_args(&locale, "trophies-guild-hidden", &[("hidden", 1.into())]);
+        let one_hidden = i18n::t_args(&locale, "trophies-guild-hidden", &[("hidden", 1.into())]);
         assert!(one_hidden.contains("trophy"), "got: {one_hidden}");
         let guild_row = i18n::t_args(
             &locale,
@@ -382,7 +553,10 @@ mod tests {
         assert!(row.contains('3'), "got: {row}");
 
         let footer = page_footer(&locale, 2, 5);
-        assert!(footer.contains('2') && footer.contains('5'), "got: {footer}");
+        assert!(
+            footer.contains('2') && footer.contains('5'),
+            "got: {footer}"
+        );
     }
 
     // ---- registration ---------------------------------------------------
@@ -399,7 +573,11 @@ mod tests {
         assert_eq!(names, vec!["user", "guild"]);
         for sub in &command.subcommands {
             let description = sub.description.as_deref().unwrap_or_default();
-            assert!(!description.is_empty(), "/trophies {} needs a description", sub.name);
+            assert!(
+                !description.is_empty(),
+                "/trophies {} needs a description",
+                sub.name
+            );
         }
     }
 
@@ -471,9 +649,24 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                UserTrophyRow { emoji: "🥇".into(), name: "Gold".into(), value: 50, count: 1 },
-                UserTrophyRow { emoji: "🏆".into(), name: "Small".into(), value: 5, count: 3 },
-                UserTrophyRow { emoji: "💀".into(), name: "Shame".into(), value: -3, count: 1 },
+                UserTrophyRow {
+                    emoji: "🥇".into(),
+                    name: "Gold".into(),
+                    value: 50,
+                    count: 1
+                },
+                UserTrophyRow {
+                    emoji: "🏆".into(),
+                    name: "Small".into(),
+                    value: 5,
+                    count: 3
+                },
+                UserTrophyRow {
+                    emoji: "💀".into(),
+                    name: "Shame".into(),
+                    value: -3,
+                    count: 1
+                },
             ]
         );
     }
@@ -532,14 +725,24 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                GuildTrophyRow { emoji: "💎".into(), name: "Diamond".into(), value: 100, used: false },
-                GuildTrophyRow { emoji: "🥉".into(), name: "Bronze".into(), value: 1, used: true },
+                GuildTrophyRow {
+                    emoji: "💎".into(),
+                    name: "Diamond".into(),
+                    value: 100,
+                    used: false
+                },
+                GuildTrophyRow {
+                    emoji: "🥉".into(),
+                    name: "Bronze".into(),
+                    value: 1,
+                    used: true
+                },
             ]
         );
     }
 
     #[tokio::test]
-    async fn guild_rows_unused_filter_hides_only_for_non_managers() {
+    async fn guild_rows_unused_filter_follows_public_setting() {
         let db = fresh_db().await;
         insert_guild(&db, 1).await;
         let used = insert_trophy(&db, 1, "Used", "🏆", 10).await;
@@ -549,19 +752,13 @@ mod tests {
         let all = guild_trophy_rows(&db, 1).await.expect("query rows");
         assert_eq!(all.len(), 2);
 
-        // Non-manager with setting Hide (0): only the used trophy remains.
+        // With setting Hide (0), only the used trophy remains.
         let visible: Vec<&GuildTrophyRow> = all
             .iter()
-            .filter(|row| shows_unused(0, false) || row.used)
+            .filter(|row| row.used)
             .collect();
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].name, "Used");
 
-        // Manager with setting Hide (0): sees everything (F19).
-        let visible: Vec<&GuildTrophyRow> = all
-            .iter()
-            .filter(|row| shows_unused(0, true) || row.used)
-            .collect();
-        assert_eq!(visible.len(), 2);
     }
 }

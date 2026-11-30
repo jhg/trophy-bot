@@ -11,11 +11,12 @@ The legacy bot stored a per-guild `language` field and half-implemented a locale
 - **Locale resolution:** command replies use `interaction.locale`; non-interaction content (leaderboard panels) uses `guild.preferred_locale`; fallback chain is exact tag → language prefix (`es-ES` → `es`) → `en-US`.
 - **No stored language setting.** The legacy `language` field stays unmigrated (already decided in the import spec).
 - **Message catalog: Mozilla Fluent** (`fluent` + `fluent-templates`), one `.ftl` file per locale under `locales/`. Fluent handles plurals/interpolation correctly and is the pattern documented for Poise.
-- **Phase 1 (cutover):** every user-facing string goes through the translation layer `t(locale, key, args)` from the first command implemented, with a single `en-US` catalog — exact parity with the current English-only bot, no hardcoded strings scattered through code.
+- **Phase 1 (cutover):** command replies and guild panels use the translation layer with an `en-US` fallback. The global profile activity remains English and keeps its texts together in `src/bot/profile_activity.rs` (ADR 0011).
 - **Phase 2 (post-cutover):** add locales by adding `.ftl` files; also add Discord command `name_localizations`/`description_localizations` at registration.
 
 ## Consequences
 
-- Zero translation cost at cutover; adding a language later touches no command code.
+- Adding response translations needs catalog files; localizing slash-command
+  names and descriptions also requires registration metadata.
 - Panels and other background output are per-guild localized, not per-user.
-- Command code never formats user-facing text with `format!` directly; review should enforce this.
+- Command code uses the catalog for user-facing text.

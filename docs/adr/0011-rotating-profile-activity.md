@@ -13,10 +13,12 @@ counters that can drift from live totals.
 ## Decision
 
 - Keep the startup activity, 10-second initial wait, 60-second update interval,
-  eight themes, and `/invite` promotion.
+  and `/invite` promotion. The nine themes include a brief acknowledgment of
+  support from lenorix.com.
 - Cycle through the themes in a fixed order so each appears regularly. Keep
-  the legacy English wording where the underlying metric has the same meaning;
-  place all visible text in the Fluent catalog.
+  the legacy English wording where the underlying metric has the same meaning.
+  Activity is global and always English, so its texts and order live together
+  in `src/bot/profile_activity.rs`, outside the per-interaction Fluent catalog.
 - Use live normalized-data counts for trophies and awards, the existing
   command-run counter, gateway cache counts for servers and users, and process
   uptime. Do not use historical trophy and award counters as current totals.

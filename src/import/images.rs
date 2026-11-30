@@ -86,6 +86,15 @@ pub(super) async fn resolve(
 
     scan_orphan_disk_files(&referenced_sources, &opts.images_dir, report);
     let failures = download_all(&jobs, opts).await;
+    record_downloads(guilds, report, jobs, failures);
+}
+
+fn record_downloads(
+    guilds: &mut [PreparedGuild],
+    report: &mut ImportReport,
+    jobs: Vec<DownloadJob>,
+    failures: Vec<Option<String>>,
+) {
     for (job, failure) in jobs.into_iter().zip(failures) {
         let trophy = &mut guilds[job.guild].trophies[job.trophy];
         if let Some(reason) = failure {
@@ -219,7 +228,39 @@ fn url_extension(url: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::url_extension;
+    use super::{DownloadJob, record_downloads, url_extension};
+    use crate::import::{ImportReport, LegacyData, prepare};
+    use crate::legacy::LegacyBot;
+
+    #[test]
+    fn successful_download_is_recorded_without_http() {
+        let data = LegacyData {
+            bot: LegacyBot::default(),
+            guilds: serde_json::from_str(
+                r#"{"400":{"trophies":{"current":1,"1":{"name":"Remote","value":1,"creator":"1","created":1,"signed":false,"details":"d","image":"https://cdn.example/pic.gif"}},"users":{}}}"#,
+            )
+            .expect("fixture"),
+        };
+        let mut report = ImportReport::default();
+        let mut guilds = prepare(&data, chrono::Utc::now().naive_utc(), &mut report)
+            .expect("prepare fixture");
+        let filename = format!("400/{}.gif", guilds[0].trophies[0].id);
+        record_downloads(
+            &mut guilds,
+            &mut report,
+            vec![DownloadJob {
+                guild: 0,
+                trophy: 0,
+                url: "https://cdn.example/pic.gif".into(),
+                filename: filename.clone(),
+            }],
+            vec![None],
+        );
+        assert_eq!(guilds[0].trophies[0].image.as_deref(), Some(filename.as_str()));
+        assert_eq!(report.downloaded_images.len(), 1);
+        assert_eq!(report.downloaded_images[0].filename, filename);
+        assert!(report.expired_image_urls.is_empty());
+    }
 
     #[test]
     fn url_extension_strips_query_and_falls_back_to_png() {

@@ -880,13 +880,12 @@ mod tests {
         bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies,
         user_trophies,
     };
+    use crate::domain::test_support::fresh_db;
     use crate::legacy::{LegacyBot, LegacyData};
-    use crate::migrations::Migrator;
     use sea_orm::{
-        ActiveModelTrait, ColumnTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait,
-        NotSet, PaginatorTrait, QueryFilter, Set,
+        ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, NotSet, PaginatorTrait,
+        QueryFilter, Set,
     };
-    use sea_orm_migration::MigratorTrait;
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -934,18 +933,6 @@ mod tests {
       "200": -1,
       "999": "broken"
     }"#;
-
-    async fn fresh_db() -> DatabaseConnection {
-        // Single connection: each pooled connection to `sqlite::memory:` would
-        // otherwise get its own private database.
-        let mut options = ConnectOptions::new("sqlite::memory:");
-        options.max_connections(1).sqlx_logging(false);
-        let db = Database::connect(options)
-            .await
-            .expect("connect to in-memory sqlite");
-        Migrator::fresh(&db).await.expect("apply migrations");
-        db
-    }
 
     fn legacy_from_json(guilds_json: &str) -> LegacyData {
         LegacyData {
@@ -1699,7 +1686,7 @@ mod tests {
           "2": {"name": "MissingFile", "value": 1, "creator": "1", "created": 1, "signed": false,
                 "details": "d", "image": "400_2.png"},
           "3": {"name": "Remote", "value": 1, "creator": "1", "created": 1, "signed": false,
-                "details": "d", "image": "http://127.0.0.1:9/pic.gif?ex=deadbeef"}
+                "details": "d", "image": "http://[invalid/pic.gif?ex=deadbeef"}
         },
         "users": {}
       }
@@ -1748,95 +1735,12 @@ mod tests {
         assert!(
             report.expired_image_urls[0]
                 .url
-                .starts_with("http://127.0.0.1:9/")
+                .starts_with("http://[invalid/")
         );
         assert!(!report.expired_image_urls[0].reason.is_empty());
         assert!(report.downloaded_images.is_empty());
         assert_eq!(report.url_images(), 1);
         assert_eq!(report.orphan_disk_files, vec!["orphan.png".to_string()]);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Minimal local HTTP server: answers every connection with `200 OK` + `body`.
-    async fn serve_images(listener: tokio::net::TcpListener, body: &'static [u8]) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        while let Ok((mut sock, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut buf = [0u8; 2048];
-                let _ = sock.read(&mut buf).await; // request headers; content ignored
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = sock.write_all(head.as_bytes()).await;
-                let _ = sock.write_all(body).await;
-                let _ = sock.shutdown().await;
-            });
-        }
-    }
-
-    /// Phase 6 success path: a live CDN URL is downloaded to the images dir as
-    /// `{guild}_{legacy_id}.{ext}`, the trophy stores that filename, and the
-    /// download is reported.
-    #[tokio::test]
-    async fn url_images_downloaded_saved_and_reported() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind local server");
-        let port = listener.local_addr().expect("local addr").port();
-        tokio::spawn(serve_images(listener, b"GIFDATA"));
-
-        let dir = temp_images_dir("download");
-        let fixture = format!(
-            r#"{{
-              "400": {{
-                "trophies": {{
-                  "current": 1,
-                  "1": {{"name": "Remote", "value": 1, "creator": "1", "created": 1, "signed": false,
-                        "details": "d", "image": "http://127.0.0.1:{port}/pic.gif?ex=deadbeef"}}
-                }},
-                "users": {{}}
-              }}
-            }}"#
-        );
-        let db = fresh_db().await;
-        let opts = ImportOptions {
-            images_dir: dir.clone(),
-            target_images_dir: dir.clone(),
-            http_timeout: Duration::from_secs(5),
-            ..Default::default()
-        };
-        let report = import_data(&db, &legacy_from_json(&fixture), &opts)
-            .await
-            .expect("import");
-
-        let imported = trophy(&db, 400, "1").await.image.unwrap();
-        assert!(imported.starts_with("400/") && imported.ends_with(".gif"));
-        assert_eq!(
-            std::fs::read(dir.join(&imported)).expect("downloaded file exists"),
-            b"GIFDATA",
-            "downloaded bytes written to the images dir"
-        );
-
-        assert_eq!(report.downloaded_images.len(), 1);
-        let downloaded = &report.downloaded_images[0];
-        assert_eq!(
-            (
-                downloaded.guild_id,
-                downloaded.legacy_id.as_str(),
-                downloaded.filename.as_str()
-            ),
-            (400, "1", imported.as_str())
-        );
-        assert!(downloaded.url.starts_with("http://127.0.0.1:"));
-        assert!(report.expired_image_urls.is_empty());
-        assert_eq!(report.url_images(), 1);
-        assert!(
-            report.orphan_disk_files.is_empty(),
-            "the downloaded file is referenced, not an orphan: {:?}",
-            report.orphan_disk_files
-        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

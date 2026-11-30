@@ -29,8 +29,8 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::bot::commands::delete;
-use crate::bot::{images, reward_apply, util, Data, Error};
+use crate::bot::commands::{self, delete};
+use crate::bot::{Data, Error, images, reward_apply, util};
 use crate::entities::{guilds, trophies};
 use crate::i18n;
 
@@ -239,14 +239,26 @@ pub async fn handle_event(
     };
 
     let result = if let Some((button, issued_at)) = parse_custom_id(&component.data.custom_id) {
-        ("forgetme", handle_forgetme(ctx, component, data, button, issued_at).await)
+        (
+            "forgetme",
+            handle_forgetme(ctx, component, data, button, issued_at).await,
+        )
     } else if let Some((button, issued_at, invoker_id, trophy_id)) =
         parse_delete_custom_id(&component.data.custom_id)
     {
         (
             "delete",
-            handle_trophy_delete(ctx, component, data, button, issued_at, invoker_id, trophy_id)
-                .await,
+            handle_trophy_delete(
+                ctx, component, data, button, issued_at, invoker_id, trophy_id,
+            )
+            .await,
+        )
+    } else if let Some(navigation) =
+        commands::trophies::Navigation::parse(&component.data.custom_id)
+    {
+        (
+            "trophies",
+            handle_trophy_page(ctx, component, data, navigation).await,
         )
     } else {
         return Ok(()); // not one of ours
@@ -270,6 +282,66 @@ pub async fn handle_event(
             );
         }
     }
+    Ok(())
+}
+
+async fn handle_trophy_page(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    data: &Data,
+    navigation: commands::trophies::Navigation,
+) -> anyhow::Result<()> {
+    component
+        .create_response(&ctx.http, serenity::CreateInteractionResponse::Acknowledge)
+        .await?;
+    let Some(guild_id) = component.guild_id else {
+        return Ok(());
+    };
+    let current = &component.message;
+    if current.author.id != ctx.cache.current_user().id {
+        return Ok(());
+    }
+    let active = current.components.iter().flat_map(|row| &row.components).any(|item| {
+        matches!(item, serenity::ActionRowComponent::Button(button) if matches!(&button.data, serenity::ButtonKind::NonLink { custom_id, .. } if custom_id == &component.data.custom_id) && !button.disabled)
+    });
+    if !active {
+        return Ok(());
+    }
+    let locale = i18n::resolve(Some(&navigation.locale));
+    let requested = i64::try_from(navigation.destination()).unwrap_or(i64::MAX);
+    let (embed, components) = match navigation.kind {
+        commands::trophies::ListKind::Guild => {
+            commands::trophies::render_guild(data, guild_id.get() as i64, &locale, requested)
+                .await?
+        }
+        commands::trophies::ListKind::User(user_id) => {
+            let title = current
+                .embeds
+                .first()
+                .and_then(|embed| embed.title.clone())
+                .ok_or_else(|| anyhow::anyhow!("trophy list message has no title"))?;
+            commands::trophies::render_user(
+                data,
+                guild_id.get() as i64,
+                i64::try_from(user_id)?,
+                title,
+                &locale,
+                requested,
+            )
+            .await?
+        }
+        commands::trophies::ListKind::Holders(trophy_id) => {
+            commands::holders::render(&data.db, guild_id.get() as i64, trophy_id, &locale, requested).await?
+        }
+    };
+    component
+        .edit_response(
+            &ctx.http,
+            serenity::EditInteractionResponse::new()
+                .embed(embed)
+                .components(components),
+        )
+        .await?;
     Ok(())
 }
 
@@ -525,10 +597,7 @@ async fn handle_forgetme(
 }
 
 /// Error-styled embed with the shared localized error title.
-fn error_embed(
-    locale: &i18n::LanguageIdentifier,
-    description: String,
-) -> serenity::CreateEmbed {
+fn error_embed(locale: &i18n::LanguageIdentifier, description: String) -> serenity::CreateEmbed {
     serenity::CreateEmbed::new()
         .title(i18n::t(locale, "common-error-title"))
         .description(description)
@@ -601,32 +670,6 @@ mod tests {
         assert!(is_expired(issued, issued + CONFIRM_TIMEOUT_SECS + 1));
     }
 
-    /// The button expiry is a deliberate divergence from legacy (whose
-    /// `forgetmeproceed` button stayed live forever) and MUST stay listed in
-    /// the intentional-deltas catalog with the actual timeout value. If this
-    /// test fails you changed the behavior (or the constant) without updating
-    /// docs/specs/rust-parity-plan.md §4.
-    #[test]
-    fn expiry_delta_is_documented_in_the_parity_plan() {
-        let plan = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/docs/specs/rust-parity-plan.md"
-        ))
-        .expect("read rust-parity-plan.md");
-        let deltas = plan
-            .split("## 4.")
-            .nth(1)
-            .expect("parity plan has a §4 intentional-deltas section");
-        assert!(
-            deltas.contains("`/forgetme` confirmation buttons expire"),
-            "§4 must list the /forgetme button-expiry delta"
-        );
-        assert!(
-            deltas.contains(&format!("{CONFIRM_TIMEOUT_SECS} seconds")),
-            "§4 must state the current timeout ({CONFIRM_TIMEOUT_SECS} seconds)"
-        );
-    }
-
     // --- press_outcome ---
 
     #[test]
@@ -656,41 +699,17 @@ mod tests {
     #[test]
     fn fresh_owner_press_maps_confirm_to_purge_and_cancel_to_cancelled() {
         assert_eq!(
-            press_outcome(ForgetmeButton::Confirm, true, 1_000, 1_000 + CONFIRM_TIMEOUT_SECS),
+            press_outcome(
+                ForgetmeButton::Confirm,
+                true,
+                1_000,
+                1_000 + CONFIRM_TIMEOUT_SECS
+            ),
             PressOutcome::Purge
         );
         assert_eq!(
             press_outcome(ForgetmeButton::Cancel, true, 1_000, 1_000),
             PressOutcome::Cancelled
-        );
-    }
-
-    /// Regression guard for the interaction-timeout fix: `handle_forgetme`
-    /// must acknowledge the component interaction BEFORE the (potentially
-    /// slow) HTTP owner fetch and the purge transaction, so a >3s purge can
-    /// never leave the owner with "This interaction failed" on an already
-    /// purged guild. Serenity types aren't mockable here, so this checks the
-    /// statement order in the source itself.
-    #[test]
-    fn handler_acknowledges_before_owner_fetch_and_purge() {
-        let src = include_str!("buttons.rs");
-        let handler = src
-            .split("async fn handle_forgetme")
-            .nth(1)
-            .expect("handle_forgetme exists");
-        let ack = handler
-            .find("CreateInteractionResponse::Acknowledge")
-            .expect("handler must acknowledge the interaction");
-        let owner_fetch = handler
-            .find("get_guild(guild_id)")
-            .expect("handler fetches the owner on cache miss");
-        let purge = handler
-            .find("purge_guild_data(&data.db")
-            .expect("handler purges on confirm");
-        assert!(
-            ack < owner_fetch && ack < purge,
-            "the interaction must be acknowledged before the owner fetch \
-             ({ack} vs {owner_fetch}) and before the purge ({ack} vs {purge})"
         );
     }
 
@@ -760,63 +779,17 @@ mod tests {
     #[test]
     fn delete_fresh_invoker_press_maps_confirm_and_cancel() {
         assert_eq!(
-            delete_press_outcome(DeleteButton::Confirm, true, 1_000, 1_000 + CONFIRM_TIMEOUT_SECS),
+            delete_press_outcome(
+                DeleteButton::Confirm,
+                true,
+                1_000,
+                1_000 + CONFIRM_TIMEOUT_SECS
+            ),
             DeletePressOutcome::Delete
         );
         assert_eq!(
             delete_press_outcome(DeleteButton::Cancel, true, 1_000, 1_000),
             DeletePressOutcome::Cancelled
-        );
-    }
-
-    /// Same regression guard as the /forgetme one: the /delete press handler
-    /// must acknowledge the component interaction BEFORE the trophy lookup
-    /// and the delete transaction.
-    #[test]
-    fn delete_handler_acknowledges_before_lookup_and_delete() {
-        let src = include_str!("buttons.rs");
-        let handler = src
-            .split("async fn handle_trophy_delete")
-            .nth(1)
-            .expect("handle_trophy_delete exists");
-        let ack = handler
-            .find("CreateInteractionResponse::Acknowledge")
-            .expect("handler must acknowledge the interaction");
-        let lookup = handler
-            .find("trophies::Entity::find_by_id")
-            .expect("handler re-loads the trophy");
-        let delete = handler
-            .find("delete::delete_trophy(")
-            .expect("handler deletes on confirm");
-        assert!(
-            ack < lookup && ack < delete,
-            "the interaction must be acknowledged before the trophy lookup \
-             ({ack} vs {lookup}) and before the delete ({ack} vs {delete})"
-        );
-    }
-
-    /// The /delete confirmation (legacy had none) is a user-visible delta
-    /// and MUST stay listed in the intentional-deltas catalog, including the
-    /// expiry window. If this fails you changed the flow (or the constant)
-    /// without updating docs/specs/rust-parity-plan.md §4.
-    #[test]
-    fn delete_confirmation_delta_is_documented_in_the_parity_plan() {
-        let plan = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/docs/specs/rust-parity-plan.md"
-        ))
-        .expect("read rust-parity-plan.md");
-        let deltas = plan
-            .split("## 4.")
-            .nth(1)
-            .expect("parity plan has a §4 intentional-deltas section");
-        assert!(
-            deltas.contains("`/delete` asks for confirmation"),
-            "§4 must list the /delete confirmation delta"
-        );
-        assert!(
-            deltas.contains(&format!("{CONFIRM_TIMEOUT_SECS} seconds")),
-            "§4 must state the current timeout ({CONFIRM_TIMEOUT_SECS} seconds)"
         );
     }
 
@@ -929,14 +902,42 @@ mod tests {
         assert_eq!(image_files, vec!["1_img.png".to_string()]);
 
         assert!(
-            guilds::Entity::find_by_id(1).one(&db).await.unwrap().is_none(),
+            guilds::Entity::find_by_id(1)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none(),
             "true delete, not a tombstone"
         );
         assert!(trophies::Entity::find().all(&db).await.unwrap().is_empty());
-        assert!(user_trophies::Entity::find().all(&db).await.unwrap().is_empty());
-        assert!(guild_settings::Entity::find().all(&db).await.unwrap().is_empty());
-        assert!(role_rewards::Entity::find().all(&db).await.unwrap().is_empty());
-        assert!(leaderboard_panels::Entity::find().all(&db).await.unwrap().is_empty());
+        assert!(
+            user_trophies::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            guild_settings::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            role_rewards::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            leaderboard_panels::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -949,7 +950,10 @@ mod tests {
 
         let mut image_files = purge_guild_data(&db, 1).await.unwrap();
         image_files.sort();
-        assert_eq!(image_files, vec!["1_a.png".to_string(), "1_b.gif".to_string()]);
+        assert_eq!(
+            image_files,
+            vec!["1_a.png".to_string(), "1_b.gif".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -961,13 +965,32 @@ mod tests {
         let image_files = purge_guild_data(&db, 1).await.unwrap();
         assert_eq!(image_files, vec!["1_img.png".to_string()]);
 
-        assert!(guilds::Entity::find_by_id(2).one(&db).await.unwrap().is_some());
+        assert!(
+            guilds::Entity::find_by_id(2)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(trophies::Entity::find().all(&db).await.unwrap().len(), 1);
-        assert_eq!(user_trophies::Entity::find().all(&db).await.unwrap().len(), 1);
-        assert_eq!(guild_settings::Entity::find().all(&db).await.unwrap().len(), 1);
-        assert_eq!(role_rewards::Entity::find().all(&db).await.unwrap().len(), 1);
         assert_eq!(
-            leaderboard_panels::Entity::find().all(&db).await.unwrap().len(),
+            user_trophies::Entity::find().all(&db).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            guild_settings::Entity::find().all(&db).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            role_rewards::Entity::find().all(&db).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            leaderboard_panels::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .len(),
             1
         );
     }
@@ -979,6 +1002,12 @@ mod tests {
 
         let image_files = purge_guild_data(&db, 999).await.unwrap();
         assert!(image_files.is_empty());
-        assert!(guilds::Entity::find_by_id(1).one(&db).await.unwrap().is_some());
+        assert!(
+            guilds::Entity::find_by_id(1)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 }

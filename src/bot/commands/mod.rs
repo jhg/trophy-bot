@@ -1,7 +1,7 @@
-//! One file per slash command (implementation-plan C0). `all()` is the single
+//! One file per slash command. `all()` is the single
 //! registration point consumed by the framework in `src/bot/mod.rs`.
 //!
-//! All 24 commands are fully implemented; each file carries the poise handler
+//! All commands are implemented; each file carries the poise handler
 //! plus its business logic (or delegates to shared modules such as
 //! `crate::bot::render`).
 
@@ -19,6 +19,7 @@ mod edit;
 mod export;
 mod forgetme;
 mod help;
+pub(super) mod holders;
 mod imsafe;
 mod invite;
 mod leaderboard;
@@ -27,6 +28,7 @@ mod permissions;
 mod ping;
 pub(crate) mod revoke;
 pub(crate) mod rewards;
+mod role_trophies;
 mod settings;
 mod show;
 // `pub(crate)` so the framework's `post_command` hook (src/bot/mod.rs) can
@@ -34,7 +36,7 @@ mod show;
 pub(crate) mod stats;
 mod suggest;
 mod support;
-mod trophies;
+pub(super) mod trophies;
 
 use crate::bot::{Data, Error};
 
@@ -62,11 +64,13 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         details::details(),
         // User-facing
         show::show(),
+        holders::holders(),
         trophies::trophies(),
         leaderboard::leaderboard(),
         // Server administration
         settings::settings(),
         rewards::rewards(),
+        role_trophies::role_trophies(),
         panel::panel(),
         export::export(),
     ]
@@ -88,14 +92,37 @@ mod tests {
     }
 
     #[test]
-    fn registers_all_24_commands() {
+    fn registers_all_26_commands() {
         let commands = all();
-        assert_eq!(commands.len(), 24);
+        assert_eq!(commands.len(), 26);
 
         let expected = [
-            "ping", "about", "help", "invite", "support", "suggest", "stats", "imsafe",
-            "permissions", "forgetme", "create", "edit", "delete", "award", "revoke", "clear",
-            "details", "show", "trophies", "leaderboard", "settings", "rewards", "panel", "export",
+            "ping",
+            "about",
+            "help",
+            "invite",
+            "support",
+            "suggest",
+            "stats",
+            "imsafe",
+            "permissions",
+            "forgetme",
+            "create",
+            "edit",
+            "delete",
+            "award",
+            "revoke",
+            "clear",
+            "details",
+            "show",
+            "holders",
+            "trophies",
+            "leaderboard",
+            "settings",
+            "rewards",
+            "role-trophies",
+            "panel",
+            "export",
         ];
         for name in expected {
             find(&commands, name);
@@ -107,11 +134,36 @@ mod tests {
     }
 
     #[test]
+    fn holders_is_in_discord_registration_payload() {
+        let payload = poise::builtins::create_application_commands(&all());
+        let commands = serde_json::to_value(payload).expect("serialize Discord commands");
+        let holders = commands
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|command| command["name"] == "holders")
+            .expect("/holders in Discord payload");
+        let options = holders["options"].as_array().expect("holders options");
+        assert_eq!(options[0]["name"], "trophy");
+        assert_eq!(options[1]["name"], "page");
+    }
+
+    #[test]
     fn management_commands_require_manage_guild() {
         let commands = all();
         for name in [
-            "imsafe", "permissions", "create", "edit", "delete", "award", "revoke", "clear",
-            "details", "settings", "rewards", "panel",
+            "imsafe",
+            "permissions",
+            "create",
+            "edit",
+            "delete",
+            "award",
+            "revoke",
+            "clear",
+            "details",
+            "settings",
+            "rewards",
+            "panel",
         ] {
             let command = &commands[find(&commands, name)];
             assert_eq!(

@@ -1,6 +1,6 @@
-//! `trophy-bot smoke` — the end-to-end smoke flow of implementation-plan
-//! Phase 4 item 8: create → award ×3 → leaderboard → revoke → clear → panel,
-//! executed against the REAL test guild (`TEST_GUILD_ID`) over Discord HTTP.
+//! `trophy-bot smoke` — end-to-end smoke flow: create → award ×3 →
+//! leaderboard → revoke → clear → panel, executed against the REAL test guild
+//! (`TEST_GUILD_ID`) over Discord HTTP.
 //!
 //! Ground rules:
 //! - DISPOSABLE database: `./smoke.sqlite` is created fresh (migrations run

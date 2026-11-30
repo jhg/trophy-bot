@@ -22,6 +22,6 @@ Deployment is a single cutover with data migration (see ADR 0008), keeping the N
 
 ## Consequences
 
-- Type safety and compile-time checked queries; predictable memory; one static binary.
+- Type safety, checked queries, and one deployable binary.
 - The deprecated custom permission system and the half-implemented language system are NOT reimplemented; Discord native permissions only.
-- All 26 slash commands must be reimplemented before cutover; parity is tracked against `docs/specs/`.
+- The current command index is in [`docs/specs/README.md`](../specs/README.md).
