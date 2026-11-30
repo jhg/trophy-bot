@@ -29,6 +29,11 @@ code.
 - Change the schema only through SeaORM migrations in `src/migrations/` using
   the schema API. Migrations must work on SQLite (development) and PostgreSQL
   (production); do not use raw SQL for schema changes.
+- Treat migrations already pushed to a shared branch, or possibly applied to a
+  database, as immutable. Check their Git history before editing them; put
+  later schema or data changes in a new migration instead. Edit a migration
+  only while it is still unpublished and has not been applied outside disposable
+  local test databases.
 - Keep regular tests independent of git-excluded production snapshots.
 
 ## Running and validation
