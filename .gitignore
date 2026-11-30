@@ -2,6 +2,7 @@
 /dist/
 .env*
 *.sqlite*
+*.db
 json.sqlite
 *_db.json
 images/
