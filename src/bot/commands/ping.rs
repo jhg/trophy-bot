@@ -90,6 +90,4 @@ mod tests {
         assert_eq!(gateway_latency_ms(Duration::ZERO), None);
         assert_eq!(gateway_latency_ms(Duration::from_millis(87)), Some(87));
     }
-
-
 }

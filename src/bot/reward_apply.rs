@@ -27,9 +27,9 @@ use poise::serenity_prelude as serenity;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::bot::Context;
-use crate::domain::rewards::{target_roles, StackMode};
-use crate::domain::settings::{get_setting, Setting};
 use crate::domain::queries;
+use crate::domain::rewards::{StackMode, target_roles};
+use crate::domain::settings::{Setting, get_setting};
 use crate::entities::{role_rewards, trophy_role_grants};
 
 /// The role additions and removals needed to move a member onto the target
@@ -68,7 +68,9 @@ static APPLY_LOCKS: LazyLock<StdMutex<ApplyLockMap>> =
 /// The serialization lock for one (guild, user) pair. Two callers passing the
 /// same pair get the same lock; distinct pairs get independent locks.
 fn apply_lock(guild_id: i64, user_id: i64) -> Arc<tokio::sync::Mutex<()>> {
-    let mut map = APPLY_LOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut map = APPLY_LOCKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     map.retain(|_, weak| weak.strong_count() > 0);
     if let Some(existing) = map.get(&(guild_id, user_id)).and_then(Weak::upgrade) {
         return existing;
@@ -99,9 +101,7 @@ pub fn plan_changes(member_roles: &[i64], configured: &[i64], target: &[i64]) ->
     let remove = member_roles
         .iter()
         .copied()
-        .filter(|id| {
-            configured_set.contains(id) && !target_set.contains(id) && seen.insert(*id)
-        })
+        .filter(|id| configured_set.contains(id) && !target_set.contains(id) && seen.insert(*id))
         .collect();
 
     RolePlan { add, remove }
@@ -183,7 +183,13 @@ fn role_meta_map<'a>(
     roles
         .into_iter()
         .map(|(id, role)| {
-            (id.get() as i64, RoleMeta { position: role.position, managed: role.managed })
+            (
+                id.get() as i64,
+                RoleMeta {
+                    position: role.position,
+                    managed: role.managed,
+                },
+            )
         })
         .collect()
 }
@@ -308,7 +314,12 @@ pub async fn apply_rewards_via(
             let role_is_present = guild_id
                 .member(cache_http, user_id)
                 .await
-                .is_ok_and(|current| current.roles.iter().any(|role| role.get() as i64 == role_id));
+                .is_ok_and(|current| {
+                    current
+                        .roles
+                        .iter()
+                        .any(|role| role.get() as i64 == role_id)
+                });
             if let Err(rollback_err) =
                 crate::bot::role_trophies::mark_trophy_grant_observed(db, gid, uid, role_id, false)
                     .await
@@ -318,9 +329,10 @@ pub async fn apply_rewards_via(
                 );
             }
             if role_is_present
-                && let Err(reconcile_err) =
-                    crate::bot::role_trophies::mark_trophy_grant_observed(db, gid, uid, role_id, true)
-                        .await
+                && let Err(reconcile_err) = crate::bot::role_trophies::mark_trophy_grant_observed(
+                    db, gid, uid, role_id, true,
+                )
+                .await
             {
                 log::error!(
                     "failed to record confirmed trophy role {role_id} (guild={gid}, user={uid}): {reconcile_err:#}"
@@ -352,7 +364,10 @@ mod tests {
     use crate::entities::{trophies, trophy_role_grants, user_trophies};
 
     fn meta(position: u16) -> RoleMeta {
-        RoleMeta { position, managed: false }
+        RoleMeta {
+            position,
+            managed: false,
+        }
     }
 
     // --- apply_lock (per-(guild, user) serialization, TOCTOU fix) ---
@@ -366,9 +381,18 @@ mod tests {
         let a2 = apply_lock(900_001, 1);
         let other_user = apply_lock(900_001, 2);
         let other_guild = apply_lock(900_002, 1);
-        assert!(Arc::ptr_eq(&a1, &a2), "same (guild, user) must share one lock");
-        assert!(!Arc::ptr_eq(&a1, &other_user), "different users must not share a lock");
-        assert!(!Arc::ptr_eq(&a1, &other_guild), "different guilds must not share a lock");
+        assert!(
+            Arc::ptr_eq(&a1, &a2),
+            "same (guild, user) must share one lock"
+        );
+        assert!(
+            !Arc::ptr_eq(&a1, &other_user),
+            "different users must not share a lock"
+        );
+        assert!(
+            !Arc::ptr_eq(&a1, &other_guild),
+            "different guilds must not share a lock"
+        );
     }
 
     #[tokio::test]
@@ -378,10 +402,14 @@ mod tests {
         drop(first);
         // A fresh lookup prunes the dead entry and mints a new lock.
         let second = apply_lock(900_010, 7);
-        assert!(weak.upgrade().is_none(), "dropped lock must not be resurrected");
+        assert!(
+            weak.upgrade().is_none(),
+            "dropped lock must not be resurrected"
+        );
         let map = APPLY_LOCKS.lock().unwrap();
         assert!(
-            map.get(&(900_010, 7)).is_some_and(|w| w.strong_count() == 1),
+            map.get(&(900_010, 7))
+                .is_some_and(|w| w.strong_count() == 1),
             "registry must hold exactly the live lock"
         );
         drop(map);
@@ -413,7 +441,11 @@ mod tests {
         for handle in handles {
             handle.await.expect("task");
         }
-        assert_eq!(overlaps.load(Ordering::SeqCst), 0, "critical sections overlapped");
+        assert_eq!(
+            overlaps.load(Ordering::SeqCst),
+            0,
+            "critical sections overlapped"
+        );
     }
 
     /// The confirmed TOCTOU scenario: `/award` +100 and `/revoke` -100 race
@@ -477,7 +509,10 @@ mod tests {
     #[test]
     fn never_removes_roles_outside_the_configured_reward_set() {
         let plan = plan_changes(&[99, 42], &[10], &[]);
-        assert!(plan.remove.is_empty(), "unrelated roles must not be touched: {plan:?}");
+        assert!(
+            plan.remove.is_empty(),
+            "unrelated roles must not be touched: {plan:?}"
+        );
     }
 
     #[test]
@@ -507,10 +542,16 @@ mod tests {
     #[test]
     fn filter_skips_roles_at_or_above_bot_managed_and_deleted() {
         let roles = HashMap::from([
-            (1, meta(2)),                                  // below bot: ok
-            (2, meta(5)),                                  // equal: skipped
-            (3, meta(9)),                                  // above: skipped
-            (4, RoleMeta { position: 1, managed: true }), // managed: skipped
+            (1, meta(2)), // below bot: ok
+            (2, meta(5)), // equal: skipped
+            (3, meta(9)), // above: skipped
+            (
+                4,
+                RoleMeta {
+                    position: 1,
+                    managed: true,
+                },
+            ), // managed: skipped
         ]);
         let (ok, skipped) = filter_assignable(&[1, 2, 3, 4, 5], &roles, 5);
         assert_eq!(ok, vec![1]);

@@ -767,7 +767,10 @@ mod tests {
             }],
         );
         assert!(text.contains("<@42>"), "got: {text}");
-        assert!(text.contains(&i18n::t(&locale(), "edit-dedication-none")), "got: {text}");
+        assert!(
+            text.contains(&i18n::t(&locale(), "edit-dedication-none")),
+            "got: {text}"
+        );
         assert!(!text.contains("null"), "got: {text}");
     }
 

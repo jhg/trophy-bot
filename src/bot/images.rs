@@ -7,9 +7,9 @@
 //!    [`IMAGES_DIR`] as `{guild_id}/{trophy_uuid}.{ext}` (see [`filename`]);
 //! 3. [`remove`] for best-effort cleanup when a later DB step fails.
 
-use std::path::PathBuf;
 #[cfg(test)]
 use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -113,7 +113,10 @@ pub async fn download(url: &str, filename: &str) -> anyhow::Result<Vec<u8>> {
         .error_for_status()
         .context("attachment response status")?;
     if let Some(size) = response.content_length() {
-        anyhow::ensure!(size <= u64::from(MAX_IMAGE_BYTES), "attachment exceeds image size limit");
+        anyhow::ensure!(
+            size <= u64::from(MAX_IMAGE_BYTES),
+            "attachment exceeds image size limit"
+        );
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.context("read attachment body")? {

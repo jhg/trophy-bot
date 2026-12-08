@@ -85,7 +85,11 @@ async fn stats_command(ctx: Context<'_>) -> Result<(), Error> {
         .title(i18n::t(&locale, "stats-title"))
         .colour(util::COLOR_MAIN)
         .field(i18n::t(&locale, "stats-discord-label"), discord_value, true)
-        .field(i18n::t(&locale, "stats-trophies-label"), trophies_value, true);
+        .field(
+            i18n::t(&locale, "stats-trophies-label"),
+            trophies_value,
+            true,
+        );
     util::reply_embed(ctx, embed, false).await?;
 
     // Success-only counters (F34) are bumped by the framework `post_command`
@@ -133,7 +137,12 @@ pub async fn load_snapshot<C: ConnectionTrait>(db: &C) -> anyhow::Result<StatsSn
         .context("reading the `total` run counter")?
         .map_or(0, |row| row.total);
 
-    Ok(StatsSnapshot { guilds, trophies, awards, command_runs })
+    Ok(StatsSnapshot {
+        guilds,
+        trophies,
+        awards,
+        command_runs,
+    })
 }
 
 /// Records one **successful** command run: bumps the global `total` counter
@@ -141,11 +150,19 @@ pub async fn load_snapshot<C: ConnectionTrait>(db: &C) -> anyhow::Result<StatsSn
 /// historical rows are continued, not reset). Both upserts run in a single
 /// transaction so the two counters never drift apart; callers already inside
 /// a transaction get a nested savepoint.
-pub async fn record_successful_run<C: TransactionTrait>(db: &C, command: &str) -> anyhow::Result<()> {
-    let txn = db.begin().await.context("beginning bot_stats counter transaction")?;
+pub async fn record_successful_run<C: TransactionTrait>(
+    db: &C,
+    command: &str,
+) -> anyhow::Result<()> {
+    let txn = db
+        .begin()
+        .await
+        .context("beginning bot_stats counter transaction")?;
     increment_counter(&txn, TOTAL_COUNTER).await?;
     increment_counter(&txn, command).await?;
-    txn.commit().await.context("committing bot_stats counters")?;
+    txn.commit()
+        .await
+        .context("committing bot_stats counters")?;
     Ok(())
 }
 
@@ -177,7 +194,12 @@ async fn increment_counter<C: ConnectionTrait>(db: &C, name: &str) -> anyhow::Re
 /// Splits an uptime into `(days, hours, minutes, seconds)`.
 pub fn uptime_parts(uptime: Duration) -> (u64, u64, u64, u64) {
     let secs = uptime.as_secs();
-    (secs / 86_400, secs % 86_400 / 3_600, secs % 3_600 / 60, secs % 60)
+    (
+        secs / 86_400,
+        secs % 86_400 / 3_600,
+        secs % 3_600 / 60,
+        secs % 60,
+    )
 }
 
 /// Formats an uptime with the localized `Xd Xh Xm Xs` pattern.
@@ -273,7 +295,12 @@ mod tests {
         let snapshot = load_snapshot(&db).await.expect("load snapshot");
         assert_eq!(
             snapshot,
-            StatsSnapshot { guilds: 0, trophies: 0, awards: 0, command_runs: 0 }
+            StatsSnapshot {
+                guilds: 0,
+                trophies: 0,
+                awards: 0,
+                command_runs: 0
+            }
         );
     }
 
@@ -306,15 +333,24 @@ mod tests {
         let snapshot = load_snapshot(&db).await.expect("load snapshot");
         assert_eq!(
             snapshot,
-            StatsSnapshot { guilds: 2, trophies: 2, awards: 4, command_runs: 104_913 }
+            StatsSnapshot {
+                guilds: 2,
+                trophies: 2,
+                awards: 4,
+                command_runs: 104_913
+            }
         );
     }
 
     #[tokio::test]
     async fn record_successful_run_creates_both_counters() {
         let db = fresh_db().await;
-        record_successful_run(&db, "stats").await.expect("record run");
-        record_successful_run(&db, "stats").await.expect("record run");
+        record_successful_run(&db, "stats")
+            .await
+            .expect("record run");
+        record_successful_run(&db, "stats")
+            .await
+            .expect("record run");
 
         assert_eq!(counter(&db, "total").await, Some(2));
         assert_eq!(counter(&db, "stats").await, Some(2));
@@ -326,7 +362,9 @@ mod tests {
         seed_counter(&db, TOTAL_COUNTER, 104_913).await;
         seed_counter(&db, "stats", 766).await;
 
-        record_successful_run(&db, "stats").await.expect("record run");
+        record_successful_run(&db, "stats")
+            .await
+            .expect("record run");
 
         assert_eq!(counter(&db, "total").await, Some(104_914));
         assert_eq!(counter(&db, "stats").await, Some(767));
@@ -342,7 +380,9 @@ mod tests {
         // outer transaction back discards both counter bumps together, so the
         // `total` and per-command counters cannot drift apart.
         let outer = db.begin().await.expect("begin outer transaction");
-        record_successful_run(&outer, "stats").await.expect("record run");
+        record_successful_run(&outer, "stats")
+            .await
+            .expect("record run");
         outer.rollback().await.expect("rollback outer transaction");
 
         assert_eq!(counter(&db, "total").await, None);
@@ -350,7 +390,9 @@ mod tests {
 
         // And committing persists both.
         let outer = db.begin().await.expect("begin outer transaction");
-        record_successful_run(&outer, "stats").await.expect("record run");
+        record_successful_run(&outer, "stats")
+            .await
+            .expect("record run");
         outer.commit().await.expect("commit outer transaction");
 
         assert_eq!(counter(&db, "total").await, Some(1));
@@ -373,8 +415,14 @@ mod tests {
     fn stats_messages_exist_in_catalog() {
         let locale = i18n::resolve(None);
         assert_ne!(i18n::t(&locale, "stats-title"), "stats-title");
-        assert_ne!(i18n::t(&locale, "stats-discord-label"), "stats-discord-label");
-        assert_ne!(i18n::t(&locale, "stats-trophies-label"), "stats-trophies-label");
+        assert_ne!(
+            i18n::t(&locale, "stats-discord-label"),
+            "stats-discord-label"
+        );
+        assert_ne!(
+            i18n::t(&locale, "stats-trophies-label"),
+            "stats-trophies-label"
+        );
 
         // Fluent wraps placeables in bidi isolation marks; strip them so we
         // can assert on the plain "1d 1h 1m 1s" shape.
@@ -387,9 +435,16 @@ mod tests {
         let discord = i18n::t_args(
             &locale,
             "stats-discord-value",
-            &[("servers", 7.into()), ("users", 42.into()), ("uptime", "1d".into())],
+            &[
+                ("servers", 7.into()),
+                ("users", 42.into()),
+                ("uptime", "1d".into()),
+            ],
         );
-        assert!(discord.contains('7') && discord.contains("42"), "got: {discord}");
+        assert!(
+            discord.contains('7') && discord.contains("42"),
+            "got: {discord}"
+        );
 
         let trophies = i18n::t_args(
             &locale,

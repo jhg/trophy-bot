@@ -15,11 +15,7 @@ pub(crate) fn is_everyone(guild_id: i64, role_id: i64) -> bool {
     guild_id == role_id
 }
 
-pub(crate) fn role_label(
-    locale: &LanguageIdentifier,
-    role_id: i64,
-    name: Option<&str>,
-) -> String {
+pub(crate) fn role_label(locale: &LanguageIdentifier, role_id: i64, name: Option<&str>) -> String {
     match name {
         Some(_) => format!("<@&{role_id}>"),
         None => i18n::t_args(
@@ -335,10 +331,7 @@ mod tests {
         insert_guild(&db, 1).await;
         let trophy = insert_trophy(&db, 1, 10).await;
 
-        assert_eq!(
-            revoke_role_awards(&db, 1, 7, trophy, 3).await.unwrap(),
-            0
-        );
+        assert_eq!(revoke_role_awards(&db, 1, 7, trophy, 3).await.unwrap(), 0);
         assert_eq!(role_trophies::Entity::find().count(&db).await.unwrap(), 0);
     }
 

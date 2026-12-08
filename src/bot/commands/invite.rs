@@ -61,8 +61,11 @@ mod tests {
         let locale = i18n::resolve(None);
         assert_ne!(i18n::t(&locale, "invite-title"), "invite-title");
         let url = invite_url(42);
-        let description =
-            i18n::t_args(&locale, "invite-description", &[("url", url.clone().into())]);
+        let description = i18n::t_args(
+            &locale,
+            "invite-description",
+            &[("url", url.clone().into())],
+        );
         assert!(description.contains(&url), "got: {description}");
     }
 }

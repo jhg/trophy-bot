@@ -129,6 +129,9 @@ mod tests {
         let one = t_args(&locale, "common-error-cooldown", &[("seconds", 1.into())]);
         let many = t_args(&locale, "common-error-cooldown", &[("seconds", 3.into())]);
         assert!(!one.contains("seconds"), "got: {one}");
-        assert!(many.contains('3') && many.contains("seconds"), "got: {many}");
+        assert!(
+            many.contains('3') && many.contains("seconds"),
+            "got: {many}"
+        );
     }
 }

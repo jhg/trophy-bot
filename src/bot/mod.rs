@@ -483,7 +483,12 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert!(Migrator::get_pending_migrations(&db).await.unwrap().is_empty());
+        assert!(
+            Migrator::get_pending_migrations(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -491,8 +496,12 @@ mod tests {
         use serenity::all::ApplicationFlags;
         assert!(!member_events_available(None));
         assert!(!member_events_available(Some(ApplicationFlags::empty())));
-        assert!(member_events_available(Some(ApplicationFlags::GATEWAY_GUILD_MEMBERS)));
-        assert!(member_events_available(Some(ApplicationFlags::GATEWAY_GUILD_MEMBERS_LIMITED)));
+        assert!(member_events_available(Some(
+            ApplicationFlags::GATEWAY_GUILD_MEMBERS
+        )));
+        assert!(member_events_available(Some(
+            ApplicationFlags::GATEWAY_GUILD_MEMBERS_LIMITED
+        )));
     }
     use crate::domain::test_support::fresh_db;
     use crate::entities::bot_stats;

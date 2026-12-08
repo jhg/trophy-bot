@@ -167,11 +167,17 @@ pub struct ImportReport {
 
 impl ImportReport {
     pub fn drift_mismatches(&self) -> u64 {
-        self.score_mismatches.iter().filter(|m| m.kind == MismatchKind::LegacyDrift).count() as u64
+        self.score_mismatches
+            .iter()
+            .filter(|m| m.kind == MismatchKind::LegacyDrift)
+            .count() as u64
     }
 
     pub fn rounding_mismatches(&self) -> u64 {
-        self.score_mismatches.iter().filter(|m| m.kind == MismatchKind::Rounding).count() as u64
+        self.score_mismatches
+            .iter()
+            .filter(|m| m.kind == MismatchKind::Rounding)
+            .count() as u64
     }
 
     /// Total URL-shaped images handled (downloaded + expired).
@@ -196,7 +202,10 @@ impl ImportReport {
 
     /// Trophies whose `details` field was absent and filled with the default.
     pub fn defaulted_details(&self) -> u64 {
-        self.defaulted_fields.iter().filter(|d| d.field == "details").count() as u64
+        self.defaulted_fields
+            .iter()
+            .filter(|d| d.field == "details")
+            .count() as u64
     }
 
     /// Metrics from this import. Historical snapshots are documented separately.

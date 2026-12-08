@@ -78,6 +78,4 @@ mod tests {
             assert!(!description.is_empty() && description.len() <= 100);
         }
     }
-
-
 }

@@ -102,15 +102,8 @@ pub async fn handle_event(ctx: &Context, event: &FullEvent, data: &Data) -> Resu
     }
     if awarded || member_added {
         data.panel_signal.notify(guild_id);
-        if let Err(err) = reward_apply::apply_rewards_via(
-            &data.db,
-            ctx,
-            bot_id,
-            None,
-            guild,
-            user,
-        )
-        .await
+        if let Err(err) =
+            reward_apply::apply_rewards_via(&data.db, ctx, bot_id, None, guild, user).await
         {
             log::error!(
                 "reward application after role trophy failed (guild={guild_id}, user={user_id}): {err:#}"
@@ -312,11 +305,7 @@ async fn observe_existing(
         txn.rollback().await?;
         return Ok(false);
     }
-    let award = should_award(
-        Some((row.has_role, row.ever_awarded)),
-        present,
-        rule.repeat,
-    );
+    let award = should_award(Some((row.has_role, row.ever_awarded)), present, rule.repeat);
     let now = chrono::Utc::now().naive_utc();
     let updated = observations::Entity::update_many()
         .col_expr(observations::Column::HasRole, present.into())
@@ -362,14 +351,8 @@ async fn insert_award(
     }
     .insert(txn)
     .await?;
-    crate::bot::trophy_roles::record_grants(
-        txn,
-        rule.guild_id,
-        user_id,
-        &[rule.trophy_id],
-        now,
-    )
-    .await?;
+    crate::bot::trophy_roles::record_grants(txn, rule.guild_id, user_id, &[rule.trophy_id], now)
+        .await?;
     Ok(())
 }
 
@@ -428,10 +411,8 @@ mod tests {
             .insert(&db)
             .await
             .unwrap();
-            let (first, duplicate) = tokio::join!(
-                observe(&db, &rule, 7, true),
-                observe(&db, &rule, 7, true),
-            );
+            let (first, duplicate) =
+                tokio::join!(observe(&db, &rule, 7, true), observe(&db, &rule, 7, true),);
             assert_eq!(u8::from(first.unwrap()) + u8::from(duplicate.unwrap()), 1);
             assert!(!observe(&db, &rule, 7, true).await.unwrap());
             assert!(!observe(&db, &rule, 7, false).await.unwrap());
@@ -506,9 +487,11 @@ mod tests {
         mark_trophy_grant_observed(&db, 1, 7, 10, true)
             .await
             .unwrap();
-        assert!(!observe_ordered(&db, &rule, 7, true, Some(false))
-            .await
-            .unwrap());
+        assert!(
+            !observe_ordered(&db, &rule, 7, true, Some(false))
+                .await
+                .unwrap()
+        );
         let row = observations::Entity::find_by_id((rule.id, 7))
             .one(&db)
             .await

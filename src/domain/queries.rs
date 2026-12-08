@@ -21,9 +21,7 @@ fn awards_joined_with_trophies(guild_id: i64) -> SelectStatement {
             Expr::col((trophies::Entity, trophies::Column::Id))
                 .equals((user_trophies::Entity, user_trophies::Column::TrophyId)),
         )
-        .and_where(
-            Expr::col((user_trophies::Entity, user_trophies::Column::GuildId)).eq(guild_id),
-        )
+        .and_where(Expr::col((user_trophies::Entity, user_trophies::Column::GuildId)).eq(guild_id))
         .to_owned()
 }
 
@@ -35,9 +33,7 @@ fn role_awards_joined_with_trophies(guild_id: i64) -> SelectStatement {
             Expr::col((trophies::Entity, trophies::Column::Id))
                 .equals((role_trophies::Entity, role_trophies::Column::TrophyId)),
         )
-        .and_where(
-            Expr::col((role_trophies::Entity, role_trophies::Column::GuildId)).eq(guild_id),
-        )
+        .and_where(Expr::col((role_trophies::Entity, role_trophies::Column::GuildId)).eq(guild_id))
         .to_owned()
 }
 
@@ -54,9 +50,7 @@ pub async fn user_score(
                 .sum()
                 .if_null(0i64),
         )
-        .and_where(
-            Expr::col((user_trophies::Entity, user_trophies::Column::UserId)).eq(user_id),
-        )
+        .and_where(Expr::col((user_trophies::Entity, user_trophies::Column::UserId)).eq(user_id))
         .to_owned();
 
     let row = db
@@ -135,7 +129,6 @@ mod tests {
 
     use crate::domain::test_support::{fresh_db, insert_guild, now};
     use crate::entities::{role_trophies, trophies, user_trophies};
-
 
     async fn insert_trophy(db: &DatabaseConnection, guild_id: i64, name: &str, value: i32) -> Uuid {
         let id = Uuid::now_v7();
@@ -300,7 +293,9 @@ mod tests {
         role_award(&db, 1, 30, small).await;
         role_award(&db, 1, 30, small).await;
 
-        let board = role_leaderboard(&db, 1).await.expect("query role leaderboard");
+        let board = role_leaderboard(&db, 1)
+            .await
+            .expect("query role leaderboard");
         assert_eq!(board, vec![(20, 50), (30, 10), (10, 5)]);
     }
 
@@ -317,7 +312,9 @@ mod tests {
         role_award(&db, 1, 20, minus).await;
         role_award(&db, 1, 30, plus).await;
 
-        let board = role_leaderboard(&db, 1).await.expect("query role leaderboard");
+        let board = role_leaderboard(&db, 1)
+            .await
+            .expect("query role leaderboard");
         assert_eq!(board[0], (30, 5));
         assert_eq!(&board[1..], &[(10, 0), (20, 0)]);
     }

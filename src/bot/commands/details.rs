@@ -23,7 +23,12 @@ use crate::i18n;
 const EMBED_URL: &str = "https://www.youtube.com/watch?v=PwP9ebvCBAM";
 
 /// Shows the details of a trophy.
-#[poise::command(slash_command, guild_only, default_member_permissions = "MANAGE_GUILD", required_permissions = "MANAGE_GUILD")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "MANAGE_GUILD",
+    required_permissions = "MANAGE_GUILD"
+)]
 pub async fn details(
     ctx: Context<'_>,
     #[description = "Name of the trophy to show"]
@@ -68,8 +73,11 @@ mod tests {
     #[test]
     fn not_found_message_renders_the_input() {
         let locale = i18n::resolve(None);
-        let message =
-            i18n::t_args(&locale, "details-error-not-found", &[("input", "Golde".into())]);
+        let message = i18n::t_args(
+            &locale,
+            "details-error-not-found",
+            &[("input", "Golde".into())],
+        );
         assert!(message.contains("Golde"), "got: {message}");
     }
 }

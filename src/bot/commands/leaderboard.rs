@@ -4,7 +4,7 @@
 //! lives in the shared `crate::bot::render` module (also used by the panel
 //! updater), which implements fixes F13-F16.
 
-use crate::bot::{render, util, Context, Error};
+use crate::bot::{Context, Error, render, util};
 use crate::i18n;
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
@@ -20,7 +20,9 @@ pub enum LeaderboardKind {
 pub async fn leaderboard(
     ctx: Context<'_>,
     #[description = "Which page to show. Defaults to 1"] page: Option<i64>,
-    #[description = "Whether to rank users or roles. Defaults to users"] kind: Option<LeaderboardKind>,
+    #[description = "Whether to rank users or roles. Defaults to users"] kind: Option<
+        LeaderboardKind,
+    >,
 ) -> Result<(), Error> {
     let guild_id = util::require_guild_id(&ctx)?;
 
@@ -40,10 +42,7 @@ pub async fn leaderboard(
                     .collect(),
             ),
         ),
-        None => (
-            i18n::t(&locale, "leaderboard-guild-fallback"),
-            None,
-        ),
+        None => (i18n::t(&locale, "leaderboard-guild-fallback"), None),
     };
 
     let embed = match kind.unwrap_or(LeaderboardKind::Users) {

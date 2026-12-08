@@ -49,8 +49,12 @@ pub async fn reply_embed(
     embed: serenity::CreateEmbed,
     ephemeral: bool,
 ) -> Result<(), Error> {
-    ctx.send(poise::CreateReply::default().embed(embed).ephemeral(ephemeral))
-        .await?;
+    ctx.send(
+        poise::CreateReply::default()
+            .embed(embed)
+            .ephemeral(ephemeral),
+    )
+    .await?;
     Ok(())
 }
 
@@ -135,5 +139,4 @@ mod tests {
         assert_eq!(slice, &items[10..12]);
         assert_eq!((page, last), (3, 3));
     }
-
 }

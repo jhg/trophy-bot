@@ -31,7 +31,9 @@ impl LegacyData {
         // sqlx statement logging is disabled (it defaults to INFO) so `import`
         // does not interleave raw quick.db SQL with the report operators must
         // review, regardless of `DEBUG`.
-        let options = ConnectOptions::new(legacy_url(path)).sqlx_logging(false).to_owned();
+        let options = ConnectOptions::new(legacy_url(path))
+            .sqlx_logging(false)
+            .to_owned();
         let url = options.get_url().to_owned();
         let db = Database::connect(options)
             .await
@@ -72,13 +74,19 @@ impl LegacyData {
 
     /// Number of `/forgetme` tombstones at the root of the guilds document.
     pub fn tombstone_count(&self) -> usize {
-        self.guilds.values().filter(|entry| entry.is_tombstone()).count()
+        self.guilds
+            .values()
+            .filter(|entry| entry.is_tombstone())
+            .count()
     }
 
     /// Number of corrupt (non-object, non-tombstone) root guild entries.
     /// Reported by migration-import.md Phase 0; production has 0.
     pub fn corrupt_count(&self) -> usize {
-        self.guilds.values().filter(|entry| entry.is_corrupt()).count()
+        self.guilds
+            .values()
+            .filter(|entry| entry.is_corrupt())
+            .count()
     }
 
     /// Historical global counters for the `bot_stats` table: every per-command
@@ -125,7 +133,11 @@ fn parse_guilds(json: &str) -> Result<HashMap<String, GuildEntry>> {
 /// Reads the `json` column of a quick.db table's single `ID = 'data'` row.
 async fn fetch_json(db: &DatabaseConnection, table: &'static str) -> Result<String> {
     let mut query = Query::select();
-    query.from(table).column("json").and_where(Expr::col("ID").eq("data")).limit(1);
+    query
+        .from(table)
+        .column("json")
+        .and_where(Expr::col("ID").eq("data"))
+        .limit(1);
 
     db.query_one(&query)
         .await
@@ -143,7 +155,8 @@ mod tests {
     use super::*;
     use sea_orm::{ConnectOptions, Database};
 
-    const BOT_FIXTURE: &str = r#"{"commands":{"total":7,"award":3},"trophies":2,"trophiesAwarded":4}"#;
+    const BOT_FIXTURE: &str =
+        r#"{"commands":{"total":7,"award":3},"trophies":2,"trophiesAwarded":4}"#;
     const GUILDS_FIXTURE: &str = r#"{
         "1": {
             "imsafe": true,
@@ -198,10 +211,18 @@ mod tests {
             "1": {"name": "First", "value": 10},
             "2": {"name": "Second", "value": 8.5}
         }"#;
-        let map: HashMap<String, TrophyEntry> = serde_json::from_str(json).expect("parse trophy map");
-        let guild = LegacyGuild { trophies: map, ..Default::default() };
+        let map: HashMap<String, TrophyEntry> =
+            serde_json::from_str(json).expect("parse trophy map");
+        let guild = LegacyGuild {
+            trophies: map,
+            ..Default::default()
+        };
 
-        assert_eq!(guild.trophies.len(), 3, "counter entry is kept in the raw map");
+        assert_eq!(
+            guild.trophies.len(),
+            3,
+            "counter entry is kept in the raw map"
+        );
         assert!(
             matches!(guild.trophies.get("current"), Some(TrophyEntry::Counter)),
             "bare integer parses as the counter, not a trophy"
@@ -210,7 +231,10 @@ mod tests {
         defs.sort_by_key(|(id, _)| *id);
         assert_eq!(defs.len(), 2);
         assert_eq!(defs[0].1.name, "First");
-        assert_eq!(defs[1].1.value, 8.5, "non-integer float values must survive");
+        assert_eq!(
+            defs[1].1.value, 8.5,
+            "non-integer float values must survive"
+        );
     }
 
     #[test]
@@ -247,7 +271,10 @@ mod tests {
         let guild = guilds["1"].as_guild().unwrap();
         assert_eq!(guild.imsafe, Some(true));
         assert_eq!(guild.users["10"].trophy_value, 10.5);
-        let mut values: Vec<_> = guild.trophy_defs().map(|(_, t)| (t.value, t.image.as_deref())).collect();
+        let mut values: Vec<_> = guild
+            .trophy_defs()
+            .map(|(_, t)| (t.value, t.image.as_deref()))
+            .collect();
         values.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert_eq!(values[0], (1.0, None));
         assert_eq!(values[1], (2.0, Some("https://cdn.discordapp.com/a.png")));
@@ -290,9 +317,17 @@ mod tests {
         // A trophy missing its required `name` field must not be swallowed into an
         // opaque "did not match any variant" error.
         let json = r#"{"trophies": {"current": 2, "1": {"value": 10}}}"#;
-        let err = serde_json::from_str::<LegacyGuild>(json).expect_err("missing name").to_string();
-        assert!(err.contains("trophy `1`"), "error should name the trophy id: {err}");
-        assert!(err.contains("name"), "error should carry the inner serde cause: {err}");
+        let err = serde_json::from_str::<LegacyGuild>(json)
+            .expect_err("missing name")
+            .to_string();
+        assert!(
+            err.contains("trophy `1`"),
+            "error should name the trophy id: {err}"
+        );
+        assert!(
+            err.contains("name"),
+            "error should carry the inner serde cause: {err}"
+        );
     }
 
     #[test]
@@ -300,25 +335,48 @@ mod tests {
         let json = r#"{"111": -1, "222": {"trophies": {"9": {"value": 1}}}}"#;
         let err = parse_guilds(json).expect_err("guild 222 has a broken trophy");
         let msg = format!("{err:#}");
-        assert!(msg.contains("guild `222`"), "error should name the guild key: {msg}");
-        assert!(msg.contains("trophy `9`"), "error should name the trophy id: {msg}");
+        assert!(
+            msg.contains("guild `222`"),
+            "error should name the guild key: {msg}"
+        );
+        assert!(
+            msg.contains("trophy `9`"),
+            "error should name the trophy id: {msg}"
+        );
     }
 
     #[test]
     fn legacy_url_enforces_read_only_mode() {
-        assert_eq!(legacy_url("./json.sqlite"), "sqlite://./json.sqlite?mode=ro");
-        assert_eq!(legacy_url("sqlite://db.sqlite"), "sqlite://db.sqlite?mode=ro");
-        assert_eq!(legacy_url("sqlite://db.sqlite?foo=1"), "sqlite://db.sqlite?foo=1&mode=ro");
+        assert_eq!(
+            legacy_url("./json.sqlite"),
+            "sqlite://./json.sqlite?mode=ro"
+        );
+        assert_eq!(
+            legacy_url("sqlite://db.sqlite"),
+            "sqlite://db.sqlite?mode=ro"
+        );
+        assert_eq!(
+            legacy_url("sqlite://db.sqlite?foo=1"),
+            "sqlite://db.sqlite?foo=1&mode=ro"
+        );
         // An explicit caller-provided mode is respected.
-        assert_eq!(legacy_url("sqlite://db.sqlite?mode=rwc"), "sqlite://db.sqlite?mode=rwc");
+        assert_eq!(
+            legacy_url("sqlite://db.sqlite?mode=rwc"),
+            "sqlite://db.sqlite?mode=rwc"
+        );
     }
 
     #[test]
     fn legacy_connection_disables_sqlx_statement_logging() {
         // sea-orm defaults sqlx statement logging to INFO, which would interleave
         // raw quick.db SQL with the import report even with DEBUG=false.
-        let options = ConnectOptions::new(legacy_url("./json.sqlite")).sqlx_logging(false).to_owned();
-        assert!(!options.get_sqlx_logging(), "sqlx statement logging must be off");
+        let options = ConnectOptions::new(legacy_url("./json.sqlite"))
+            .sqlx_logging(false)
+            .to_owned();
+        assert!(
+            !options.get_sqlx_logging(),
+            "sqlx statement logging must be off"
+        );
         assert_eq!(options.get_url(), "sqlite://./json.sqlite?mode=ro");
     }
 
@@ -327,8 +385,12 @@ mod tests {
         let mut options = ConnectOptions::new("sqlite::memory:");
         options.max_connections(1).sqlx_logging(false);
         let db = Database::connect(options).await.unwrap();
-        db.execute_unprepared("CREATE TABLE bot (ID TEXT PRIMARY KEY, json TEXT NOT NULL)").await.unwrap();
-        db.execute_unprepared("CREATE TABLE guilds (ID TEXT PRIMARY KEY, json TEXT NOT NULL)").await.unwrap();
+        db.execute_unprepared("CREATE TABLE bot (ID TEXT PRIMARY KEY, json TEXT NOT NULL)")
+            .await
+            .unwrap();
+        db.execute_unprepared("CREATE TABLE guilds (ID TEXT PRIMARY KEY, json TEXT NOT NULL)")
+            .await
+            .unwrap();
         for (table, json) in [("bot", BOT_FIXTURE), ("guilds", GUILDS_FIXTURE)] {
             let sql = format!("INSERT INTO {table} (ID, json) VALUES ('data', '{json}')");
             db.execute_unprepared(&sql).await.unwrap();

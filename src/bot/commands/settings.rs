@@ -83,9 +83,7 @@ async fn dedication_display(
 #[poise::command(slash_command, guild_only)]
 async fn stack_roles(
     ctx: Context<'_>,
-    #[description = "The new value. Omit to reset to the default."] value: Option<
-        StackRolesChoice,
-    >,
+    #[description = "The new value. Omit to reset to the default."] value: Option<StackRolesChoice>,
 ) -> Result<(), Error> {
     apply_set(ctx, Setting::StackRoles, value.map(|v| v as i16)).await
 }
@@ -241,7 +239,10 @@ pub(crate) fn setting_name(locale: &LanguageIdentifier, setting: Setting) -> Str
 
 /// Localized description of a setting.
 pub(crate) fn setting_description(locale: &LanguageIdentifier, setting: Setting) -> String {
-    i18n::t(locale, &format!("settings-{}-description", setting_key(setting)))
+    i18n::t(
+        locale,
+        &format!("settings-{}-description", setting_key(setting)),
+    )
 }
 
 /// Localized label of one option. Out-of-range indexes (corrupt data) fall
@@ -363,7 +364,11 @@ pub(crate) async fn set_setting(
         created_at: Set(now),
         updated_at: Set(now),
     })
-    .on_conflict(OnConflict::column(guilds::Column::Id).do_nothing().to_owned())
+    .on_conflict(
+        OnConflict::column(guilds::Column::Id)
+            .do_nothing()
+            .to_owned(),
+    )
     .exec_without_returning(&txn)
     .await?;
 
@@ -434,7 +439,11 @@ mod tests {
     #[test]
     fn settings_registers_set_group_and_list() {
         let command = settings();
-        let mut names: Vec<_> = command.subcommands.iter().map(|c| c.name.to_string()).collect();
+        let mut names: Vec<_> = command
+            .subcommands
+            .iter()
+            .map(|c| c.name.to_string())
+            .collect();
         names.sort();
         assert_eq!(names, ["list", "set"]);
 
@@ -488,10 +497,17 @@ mod tests {
                 .iter()
                 .find(|c| c.name == name)
                 .unwrap_or_else(|| panic!("missing /settings set {name}"));
-            assert_eq!(subcommand.parameters.len(), 1, "{name}: exactly one parameter");
+            assert_eq!(
+                subcommand.parameters.len(),
+                1,
+                "{name}: exactly one parameter"
+            );
             let value = &subcommand.parameters[0];
             assert_eq!(value.name, "value", "{name}");
-            assert!(!value.required, "{name}: value must be optional (reset to default)");
+            assert!(
+                !value.required,
+                "{name}: value must be optional (reset to default)"
+            );
             assert_eq!(
                 value.choices.len(),
                 option_count(setting) as usize,
@@ -508,7 +524,10 @@ mod tests {
         let cases: [(Setting, Vec<poise::CommandParameterChoice>); 5] = [
             (Setting::DedicationDisplay, DedicationDisplayChoice::list()),
             (Setting::StackRoles, StackRolesChoice::list()),
-            (Setting::HideUnusedTrophies, HideUnusedTrophiesChoice::list()),
+            (
+                Setting::HideUnusedTrophies,
+                HideUnusedTrophiesChoice::list(),
+            ),
             (Setting::HideQuitUsers, HideQuitUsersChoice::list()),
             (Setting::LeaderboardFormat, LeaderboardFormatChoice::list()),
         ];
@@ -537,7 +556,11 @@ mod tests {
     #[test]
     fn omitted_value_resets_to_the_setting_default() {
         for setting in ALL_SETTINGS {
-            assert_eq!(effective_index(setting, None), setting.default_value(), "{setting:?}");
+            assert_eq!(
+                effective_index(setting, None),
+                setting.default_value(),
+                "{setting:?}"
+            );
         }
         assert_eq!(effective_index(Setting::DedicationDisplay, Some(0)), 0);
     }
@@ -549,7 +572,10 @@ mod tests {
         let locale = locale();
         for setting in ALL_SETTINGS {
             let name = setting_name(&locale, setting);
-            assert!(!name.starts_with("settings-"), "missing name for {setting:?}: {name}");
+            assert!(
+                !name.starts_with("settings-"),
+                "missing name for {setting:?}: {name}"
+            );
             let description = setting_description(&locale, setting);
             assert!(
                 !description.starts_with("settings-"),
@@ -591,8 +617,14 @@ mod tests {
         let body = render_list_body(&locale, &defaults);
 
         for setting in ALL_SETTINGS {
-            assert!(body.contains(&setting_name(&locale, setting)), "got: {body}");
-            assert!(body.contains(&setting_description(&locale, setting)), "got: {body}");
+            assert!(
+                body.contains(&setting_name(&locale, setting)),
+                "got: {body}"
+            );
+            assert!(
+                body.contains(&setting_description(&locale, setting)),
+                "got: {body}"
+            );
             for option in option_labels(&locale, setting) {
                 assert!(body.contains(&option), "missing {option}: {body}");
             }
@@ -624,8 +656,14 @@ mod tests {
     fn set_confirmation_names_setting_and_label() {
         let locale = locale();
         let text = render_set_confirmation(&locale, Setting::LeaderboardFormat, 2);
-        assert!(text.contains(&setting_name(&locale, Setting::LeaderboardFormat)), "got: {text}");
-        assert!(text.contains(&option_label(&locale, Setting::LeaderboardFormat, 2)), "got: {text}");
+        assert!(
+            text.contains(&setting_name(&locale, Setting::LeaderboardFormat)),
+            "got: {text}"
+        );
+        assert!(
+            text.contains(&option_label(&locale, Setting::LeaderboardFormat, 2)),
+            "got: {text}"
+        );
     }
 
     // -- DB write path ---------------------------------------------------------
@@ -634,9 +672,17 @@ mod tests {
     async fn set_setting_auto_registers_guild_and_writes_value() {
         let db = fresh_db().await;
         // No guild row yet — set_setting must create it (FK).
-        set_setting(&db, 1, Setting::StackRoles, 0).await.expect("set");
+        set_setting(&db, 1, Setting::StackRoles, 0)
+            .await
+            .expect("set");
 
-        assert!(guilds::Entity::find_by_id(1).one(&db).await.unwrap().is_some());
+        assert!(
+            guilds::Entity::find_by_id(1)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some()
+        );
         // Stored 0 differs from the default (1) and must be respected.
         assert_eq!(get_setting(&db, 1, Setting::StackRoles).await.unwrap(), 0);
     }
@@ -659,7 +705,9 @@ mod tests {
         .await
         .expect("insert existing settings row");
 
-        set_setting(&db, 1, Setting::HideQuitUsers, 1).await.expect("set");
+        set_setting(&db, 1, Setting::HideQuitUsers, 1)
+            .await
+            .expect("set");
 
         let row = guild_settings::Entity::find_by_id(1)
             .one(&db)
@@ -667,22 +715,37 @@ mod tests {
             .unwrap()
             .expect("single row per guild");
         assert_eq!(row.hide_quit_users, Some(1));
-        assert_eq!(row.dedication_display, Some(1), "other stored column untouched");
+        assert_eq!(
+            row.dedication_display,
+            Some(1),
+            "other stored column untouched"
+        );
         assert_eq!(row.stack_roles, None, "unset columns stay NULL (default)");
     }
 
     #[tokio::test]
     async fn set_setting_overwrites_the_same_setting() {
         let db = fresh_db().await;
-        set_setting(&db, 1, Setting::LeaderboardFormat, 3).await.expect("first set");
-        set_setting(&db, 1, Setting::LeaderboardFormat, 1).await.expect("second set");
-        assert_eq!(get_setting(&db, 1, Setting::LeaderboardFormat).await.unwrap(), 1);
+        set_setting(&db, 1, Setting::LeaderboardFormat, 3)
+            .await
+            .expect("first set");
+        set_setting(&db, 1, Setting::LeaderboardFormat, 1)
+            .await
+            .expect("second set");
+        assert_eq!(
+            get_setting(&db, 1, Setting::LeaderboardFormat)
+                .await
+                .unwrap(),
+            1
+        );
     }
 
     #[tokio::test]
     async fn set_setting_is_scoped_to_its_guild() {
         let db = fresh_db().await;
-        set_setting(&db, 1, Setting::HideQuitUsers, 1).await.expect("set guild 1");
+        set_setting(&db, 1, Setting::HideQuitUsers, 1)
+            .await
+            .expect("set guild 1");
         assert_eq!(
             get_setting(&db, 2, Setting::HideQuitUsers).await.unwrap(),
             Setting::HideQuitUsers.default_value()
@@ -695,6 +758,12 @@ mod tests {
         assert!(set_setting(&db, 1, Setting::StackRoles, 2).await.is_err());
         assert!(set_setting(&db, 1, Setting::StackRoles, -1).await.is_err());
         // Nothing was written.
-        assert!(guild_settings::Entity::find_by_id(1).one(&db).await.unwrap().is_none());
+        assert!(
+            guild_settings::Entity::find_by_id(1)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

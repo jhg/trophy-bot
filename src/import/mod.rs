@@ -878,11 +878,11 @@ mod tests {
 
     use super::report::MismatchKind;
     use super::{DEFAULT_DETAILS, ImportOptions, import_data};
+    use crate::domain::test_support::fresh_db;
     use crate::entities::{
         bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies,
         user_trophies,
     };
-    use crate::domain::test_support::fresh_db;
     use crate::legacy::{LegacyBot, LegacyData};
     use sea_orm::{
         ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, NotSet, PaginatorTrait,
@@ -1809,16 +1809,8 @@ mod tests {
             1,
             "guild 100 only; empty settings get no row"
         );
-        assert_eq!(
-            row("local_images_kept"),
-            0,
-            "no images dir in this fixture"
-        );
-        assert_eq!(
-            row("orphan_disk_files"),
-            0,
-            "no images dir in this fixture"
-        );
+        assert_eq!(row("local_images_kept"), 0, "no images dir in this fixture");
+        assert_eq!(row("orphan_disk_files"), 0, "no images dir in this fixture");
     }
 
     /// The spec's expected 43 counts incomplete TROPHIES (distinct per guild,

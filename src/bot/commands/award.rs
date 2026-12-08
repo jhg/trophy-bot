@@ -21,7 +21,7 @@ use poise::serenity_prelude as serenity;
 use sea_orm::{ConnectionTrait, EntityTrait, Set, TransactionSession, TransactionTrait};
 use uuid::Uuid;
 
-use crate::bot::{reward_apply, resolver, role_awards, util, Context, Error};
+use crate::bot::{Context, Error, resolver, reward_apply, role_awards, util};
 use crate::entities::user_trophies;
 use crate::i18n;
 
@@ -69,7 +69,12 @@ pub(crate) async fn insert_awards<C: TransactionTrait + ConnectionTrait>(
 }
 
 /// Award a trophy to a user or a role.
-#[poise::command(slash_command, guild_only, default_member_permissions = "MANAGE_GUILD", required_permissions = "MANAGE_GUILD")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "MANAGE_GUILD",
+    required_permissions = "MANAGE_GUILD"
+)]
 pub async fn award(
     ctx: Context<'_>,
     #[description = "Name of the trophy to award"]
@@ -104,24 +109,17 @@ pub async fn award(
 
     let (user, role) = match (user, role) {
         (Some(user), None) => (Some(user), None),
-        (None, Some(role)) if !role_awards::is_everyone(guild_id.get() as i64, role.id.get() as i64) => {
+        (None, Some(role))
+            if !role_awards::is_everyone(guild_id.get() as i64, role.id.get() as i64) =>
+        {
             (None, Some(role))
         }
         (None, Some(_)) => {
-            return util::reply_error(
-                ctx,
-                i18n::t(&locale, "common-error-everyone"),
-                true,
-            )
-            .await;
+            return util::reply_error(ctx, i18n::t(&locale, "common-error-everyone"), true).await;
         }
         _ => {
-            return util::reply_error(
-                ctx,
-                i18n::t(&locale, "common-error-target-exclusive"),
-                true,
-            )
-            .await;
+            return util::reply_error(ctx, i18n::t(&locale, "common-error-target-exclusive"), true)
+                .await;
         }
     };
 
@@ -311,9 +309,16 @@ mod tests {
             .all(&db)
             .await
             .unwrap();
-        assert_eq!(grants.len(), 2, "multiple copies grant each linked role once");
         assert_eq!(
-            grants.iter().map(|grant| grant.role_id).collect::<std::collections::BTreeSet<_>>(),
+            grants.len(),
+            2,
+            "multiple copies grant each linked role once"
+        );
+        assert_eq!(
+            grants
+                .iter()
+                .map(|grant| grant.role_id)
+                .collect::<std::collections::BTreeSet<_>>(),
             [90, 91].into_iter().collect()
         );
     }
@@ -382,6 +387,4 @@ mod tests {
         assert!(many.contains("trophies"), "plural form: {many}");
         assert!(many.contains("Gold") && many.contains("<@7>"));
     }
-
-
 }

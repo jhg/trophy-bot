@@ -23,9 +23,9 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::bot::commands::award::{count_in_range, MAX_COUNT, MIN_COUNT};
+use crate::bot::commands::award::{MAX_COUNT, MIN_COUNT, count_in_range};
 use crate::bot::commands::rewards::parse_role_ref;
-use crate::bot::{reward_apply, role_awards, resolver, util, Context, Error};
+use crate::bot::{Context, Error, resolver, reward_apply, role_awards, util};
 use crate::entities::user_trophies;
 use crate::i18n;
 
@@ -73,7 +73,12 @@ pub(crate) async fn revoke_awards<C: TransactionTrait + ConnectionTrait>(
 }
 
 /// Revoke a trophy from a user or a role.
-#[poise::command(slash_command, guild_only, default_member_permissions = "MANAGE_GUILD", required_permissions = "MANAGE_GUILD")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "MANAGE_GUILD",
+    required_permissions = "MANAGE_GUILD"
+)]
 pub async fn revoke(
     ctx: Context<'_>,
     #[description = "Name of the trophy to revoke"]
@@ -111,30 +116,18 @@ pub async fn revoke(
         (Some(user), None) => (Some(user), None),
         (None, Some(role)) => {
             let Some(role_id) = parse_role_ref(&role) else {
-                return util::reply_error(
-                    ctx,
-                    i18n::t(&locale, "common-error-invalid-role"),
-                    true,
-                )
-                .await;
+                return util::reply_error(ctx, i18n::t(&locale, "common-error-invalid-role"), true)
+                    .await;
             };
             if role_awards::is_everyone(guild_id.get() as i64, role_id) {
-                return util::reply_error(
-                    ctx,
-                    i18n::t(&locale, "common-error-everyone"),
-                    true,
-                )
-                .await;
+                return util::reply_error(ctx, i18n::t(&locale, "common-error-everyone"), true)
+                    .await;
             }
             (None, Some(role_id))
         }
         _ => {
-            return util::reply_error(
-                ctx,
-                i18n::t(&locale, "common-error-target-exclusive"),
-                true,
-            )
-            .await;
+            return util::reply_error(ctx, i18n::t(&locale, "common-error-target-exclusive"), true)
+                .await;
         }
     };
 
@@ -489,6 +482,4 @@ mod tests {
         assert!(many.contains("trophies"), "plural form: {many}");
         assert!(many.contains("Gold") && many.contains("<@7>"));
     }
-
-
 }

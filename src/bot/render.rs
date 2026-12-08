@@ -273,11 +273,9 @@ pub fn build_role_view(
             let name = match role_names {
                 Some(names) => match names.get(role_id) {
                     Some(name) => name.clone(),
-                    None => i18n::t_args(
-                        locale,
-                        "common-role-deleted",
-                        &[("id", (*role_id).into())],
-                    ),
+                    None => {
+                        i18n::t_args(locale, "common-role-deleted", &[("id", (*role_id).into())])
+                    }
                 },
                 None => format!("<@&{role_id}>"),
             };
@@ -323,10 +321,7 @@ pub fn role_leaderboard_embed(
         .description(i18n::t_args(
             locale,
             "leaderboard-role-description",
-            &[
-                ("total", view.total_score.into()),
-                ("rows", rows.into()),
-            ],
+            &[("total", view.total_score.into()), ("rows", rows.into())],
         ))
         .colour(util::COLOR_MAIN);
 
@@ -354,7 +349,12 @@ pub async fn render_role_leaderboard(
 ) -> Result<serenity::CreateEmbed, crate::bot::Error> {
     let board = queries::role_leaderboard(db, guild_id).await?;
     let view = build_role_view(locale, &board, role_names, requested_page);
-    Ok(role_leaderboard_embed(locale, guild_name, &view, with_footer))
+    Ok(role_leaderboard_embed(
+        locale,
+        guild_name,
+        &view,
+        with_footer,
+    ))
 }
 
 /// True when the error means "this user is not a member of the guild".
@@ -567,12 +567,30 @@ mod tests {
 
     #[test]
     fn format_from_setting_with_graceful_fallback() {
-        assert_eq!(LeaderboardFormat::from_setting(0), LeaderboardFormat::Mention);
-        assert_eq!(LeaderboardFormat::from_setting(1), LeaderboardFormat::Username);
-        assert_eq!(LeaderboardFormat::from_setting(2), LeaderboardFormat::Nickname);
-        assert_eq!(LeaderboardFormat::from_setting(3), LeaderboardFormat::UsernameTag);
-        assert_eq!(LeaderboardFormat::from_setting(7), LeaderboardFormat::Mention);
-        assert_eq!(LeaderboardFormat::from_setting(-1), LeaderboardFormat::Mention);
+        assert_eq!(
+            LeaderboardFormat::from_setting(0),
+            LeaderboardFormat::Mention
+        );
+        assert_eq!(
+            LeaderboardFormat::from_setting(1),
+            LeaderboardFormat::Username
+        );
+        assert_eq!(
+            LeaderboardFormat::from_setting(2),
+            LeaderboardFormat::Nickname
+        );
+        assert_eq!(
+            LeaderboardFormat::from_setting(3),
+            LeaderboardFormat::UsernameTag
+        );
+        assert_eq!(
+            LeaderboardFormat::from_setting(7),
+            LeaderboardFormat::Mention
+        );
+        assert_eq!(
+            LeaderboardFormat::from_setting(-1),
+            LeaderboardFormat::Mention
+        );
     }
 
     // --- F13: name rendering never depends on a successful fetch ---
@@ -596,15 +614,27 @@ mod tests {
     #[test]
     fn username_nickname_and_tag_formats_use_member_data() {
         let member = present("ana", Some("Annie"), "ana#0");
-        assert_eq!(display_name(LeaderboardFormat::Username, 42, &member), "ana");
-        assert_eq!(display_name(LeaderboardFormat::Nickname, 42, &member), "Annie");
-        assert_eq!(display_name(LeaderboardFormat::UsernameTag, 42, &member), "ana#0");
+        assert_eq!(
+            display_name(LeaderboardFormat::Username, 42, &member),
+            "ana"
+        );
+        assert_eq!(
+            display_name(LeaderboardFormat::Nickname, 42, &member),
+            "Annie"
+        );
+        assert_eq!(
+            display_name(LeaderboardFormat::UsernameTag, 42, &member),
+            "ana#0"
+        );
     }
 
     #[test]
     fn nickname_format_falls_back_to_username() {
         let member = present("ana", None, "ana#0");
-        assert_eq!(display_name(LeaderboardFormat::Nickname, 42, &member), "ana");
+        assert_eq!(
+            display_name(LeaderboardFormat::Nickname, 42, &member),
+            "ana"
+        );
     }
 
     #[test]
@@ -696,11 +726,15 @@ mod tests {
     async fn fill_missing_membership_only_resolves_absent_entries() {
         // Users 1 and 2 were already resolved by the quit-user walk; only 3
         // and 4 cost a lookup, and existing entries are never overwritten.
-        let mut membership = HashMap::from([(1, Membership::Absent), (2, present("a", None, "a#0"))]);
+        let mut membership =
+            HashMap::from([(1, Membership::Absent), (2, present("a", None, "a#0"))]);
         let calls = std::cell::Cell::new(0usize);
         fill_missing_membership(&mut membership, [1, 2, 3, 4], |id| {
             calls.set(calls.get() + 1);
-            assert!(id == 3 || id == 4, "already-resolved users must not be re-looked-up");
+            assert!(
+                id == 3 || id == 4,
+                "already-resolved users must not be re-looked-up"
+            );
             ready(Membership::Unknown)
         })
         .await;
@@ -716,7 +750,11 @@ mod tests {
         assert_eq!(needed_visible(1, 100), 10);
         assert_eq!(needed_visible(3, 100), 30);
         assert_eq!(needed_visible(-2, 100), 10, "bad pages clamp to page 1");
-        assert_eq!(needed_visible(999, 25), 25, "page clamps to 3, capped by board length");
+        assert_eq!(
+            needed_visible(999, 25),
+            25,
+            "page clamps to 3, capped by board length"
+        );
         assert_eq!(needed_visible(1, 0), 0);
         assert_eq!(needed_visible(1, 7), 7);
     }
@@ -730,8 +768,14 @@ mod tests {
         // Showing quit users: page 2 = [11, 12].
         assert_eq!(page_slice_ids(&board, &membership, false, 2), vec![11, 12]);
         // Out-of-range pages clamp (F14) before slicing.
-        assert_eq!(page_slice_ids(&board, &HashMap::new(), false, 999), vec![11, 12]);
-        assert_eq!(page_slice_ids(&board, &HashMap::new(), false, -1).len(), PER_PAGE);
+        assert_eq!(
+            page_slice_ids(&board, &HashMap::new(), false, 999),
+            vec![11, 12]
+        );
+        assert_eq!(
+            page_slice_ids(&board, &HashMap::new(), false, -1).len(),
+            PER_PAGE
+        );
     }
 
     // --- build_view ---
@@ -907,7 +951,10 @@ mod tests {
         let description = json["description"].as_str().unwrap();
         assert!(description.contains("15"), "got: {description}");
         let field = json["fields"][0]["value"].as_str().unwrap();
-        assert!(field.contains("<@1>") && field.contains("<@2>"), "got: {field}");
+        assert!(
+            field.contains("<@1>") && field.contains("<@2>"),
+            "got: {field}"
+        );
         let footer = json["footer"]["text"].as_str().unwrap();
         assert!(footer.contains('1'), "got: {footer}");
     }
@@ -942,7 +989,10 @@ mod tests {
                 ("score", 10.into()),
             ],
         );
-        assert!(row.contains("🥇") && row.contains("<@42>") && row.contains("10"), "got: {row}");
+        assert!(
+            row.contains("🥇") && row.contains("<@42>") && row.contains("10"),
+            "got: {row}"
+        );
     }
 
     #[test]
@@ -953,17 +1003,9 @@ mod tests {
         let view = build_role_view(&locale(), &board, Some(&names), 1);
         assert_eq!(view.total_score, 30);
         assert!(view.rows[0].contains("Mods"), "got: {}", view.rows[0]);
-        let deleted = i18n::t_args(
-            &locale(),
-            "common-role-deleted",
-            &[("id", 20.into())],
-        );
+        let deleted = i18n::t_args(&locale(), "common-role-deleted", &[("id", 20.into())]);
         assert!(view.rows[1].contains(&deleted), "got: {}", view.rows[1]);
-        let deleted = i18n::t_args(
-            &locale(),
-            "common-role-deleted",
-            &[("id", 30.into())],
-        );
+        let deleted = i18n::t_args(&locale(), "common-role-deleted", &[("id", 30.into())]);
         assert!(view.rows[2].contains(&deleted), "got: {}", view.rows[2]);
 
         let view = build_role_view(&locale(), &board, None, 1);
@@ -973,9 +1015,7 @@ mod tests {
     #[test]
     fn role_view_paginates_and_totals_all_roles() {
         let board: Vec<(i64, i64)> = (1..=12).rev().map(|id| (id, id)).collect();
-        let names = HashMap::from_iter(
-            (1..=12).map(|id| (id, format!("Role {id}"))),
-        );
+        let names = HashMap::from_iter((1..=12).map(|id| (id, format!("Role {id}"))));
 
         let view = build_role_view(&locale(), &board, Some(&names), 2);
         assert_eq!(view.rows.len(), 2);

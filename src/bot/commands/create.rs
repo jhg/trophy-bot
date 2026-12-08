@@ -13,8 +13,8 @@
 use poise::serenity_prelude as serenity;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
-    QueryFilter, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
+    Set, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -93,7 +93,8 @@ pub(crate) fn validate_fields(
     dedication: Option<&str>,
     details: Option<&str>,
 ) -> Result<(), CreateError> {
-    let too_long = |text: Option<&str>, max: usize| text.is_some_and(|t| t.encode_utf16().count() > max);
+    let too_long =
+        |text: Option<&str>, max: usize| text.is_some_and(|t| t.encode_utf16().count() > max);
 
     // A blank name would store an empty normalized_name and emit an empty
     // autocomplete choice, which Discord rejects (400) — breaking autocomplete
@@ -296,10 +297,14 @@ pub(crate) fn dedication_columns(
         Dedication::User(id) => match fetched_name {
             Some(name) => (
                 Some(id as i64),
-                Some(name.chars().scan(0, |used, ch| {
-                    *used += ch.len_utf16();
-                    (*used <= MAX_DEDICATION_CHARS).then_some(ch)
-                }).collect()),
+                Some(
+                    name.chars()
+                        .scan(0, |used, ch| {
+                            *used += ch.len_utf16();
+                            (*used <= MAX_DEDICATION_CHARS).then_some(ch)
+                        })
+                        .collect(),
+                ),
             ),
             None => (None, Some(raw.to_string())),
         },
@@ -605,10 +610,16 @@ mod tests {
                 max: 4000
             })
         );
-        assert_eq!(validate_fields("n", Some(&"😀".repeat(2000)), None, 10, None, None), Ok(()));
+        assert_eq!(
+            validate_fields("n", Some(&"😀".repeat(2000)), None, 10, None, None),
+            Ok(())
+        );
         assert_eq!(
             validate_fields("n", Some(&"😀".repeat(2001)), None, 10, None, None),
-            Err(CreateError::FieldTooLong { field: "description", max: 4000 })
+            Err(CreateError::FieldTooLong {
+                field: "description",
+                max: 4000
+            })
         );
         assert_eq!(
             validate_fields("n", None, Some(&at(100)), 10, None, None),
@@ -649,10 +660,16 @@ mod tests {
     fn limits_count_utf16_units_not_bytes() {
         let name: String = "é".repeat(50);
         assert_eq!(validate_fields(&name, None, None, 10, None, None), Ok(()));
-        assert_eq!(validate_fields(&"😀".repeat(25), None, None, 10, None, None), Ok(()));
+        assert_eq!(
+            validate_fields(&"😀".repeat(25), None, None, 10, None, None),
+            Ok(())
+        );
         assert_eq!(
             validate_fields(&"😀".repeat(26), None, None, 10, None, None),
-            Err(CreateError::FieldTooLong { field: "name", max: 50 })
+            Err(CreateError::FieldTooLong {
+                field: "name",
+                max: 50
+            })
         );
     }
 
@@ -938,7 +955,11 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(precheck(&db, 1, "Trophy 150").await.unwrap(), None);
-        assert!(insert_trophy(&db, new_trophy(1, "Trophy 150")).await.unwrap().is_ok());
+        assert!(
+            insert_trophy(&db, new_trophy(1, "Trophy 150"))
+                .await
+                .unwrap()
+                .is_ok()
+        );
     }
-
 }

@@ -28,7 +28,12 @@ pub const EXPORT_FORMAT: &str = "trophy-bot-guild-export";
 pub const EXPORT_VERSION: u32 = 3;
 
 /// Export the bot's data
-#[poise::command(slash_command, guild_only, default_member_permissions = "ADMINISTRATOR", required_permissions = "ADMINISTRATOR")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "ADMINISTRATOR",
+    required_permissions = "ADMINISTRATOR"
+)]
 pub async fn export(ctx: Context<'_>) -> Result<(), Error> {
     let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let db = &ctx.data().db;
@@ -240,7 +245,9 @@ pub async fn build_export(
         .order_by_asc(role_rewards::Column::Id)
         .all(db)
         .await?;
-    let panel_row = leaderboard_panels::Entity::find_by_id(guild_id).one(db).await?;
+    let panel_row = leaderboard_panels::Entity::find_by_id(guild_id)
+        .one(db)
+        .await?;
 
     Ok(GuildExport {
         format: EXPORT_FORMAT,
@@ -269,7 +276,9 @@ mod tests {
     use crate::entities::guild_settings;
 
     fn ts(secs: i64) -> NaiveDateTime {
-        chrono::DateTime::from_timestamp(secs, 0).unwrap().naive_utc()
+        chrono::DateTime::from_timestamp(secs, 0)
+            .unwrap()
+            .naive_utc()
     }
 
     async fn insert_trophy(db: &DatabaseConnection, guild_id: i64, name: &str, value: i32) -> Uuid {
@@ -315,7 +324,12 @@ mod tests {
         .expect("insert award");
     }
 
-    async fn insert_role_award(db: &DatabaseConnection, guild_id: i64, role_id: i64, trophy_id: Uuid) {
+    async fn insert_role_award(
+        db: &DatabaseConnection,
+        guild_id: i64,
+        role_id: i64,
+        trophy_id: Uuid,
+    ) {
         role_trophies::ActiveModel {
             id: Set(Uuid::now_v7()),
             guild_id: Set(guild_id),
@@ -365,13 +379,22 @@ mod tests {
         assert!(export.rewards.is_empty());
         assert!(export.panel.is_none());
         // Effective settings fall back to the documented defaults.
-        assert_eq!(export.settings.dedication_display, Setting::DedicationDisplay.default_value());
-        assert_eq!(export.settings.stack_roles, Setting::StackRoles.default_value());
+        assert_eq!(
+            export.settings.dedication_display,
+            Setting::DedicationDisplay.default_value()
+        );
+        assert_eq!(
+            export.settings.stack_roles,
+            Setting::StackRoles.default_value()
+        );
         assert_eq!(
             export.settings.hide_unused_trophies,
             Setting::HideUnusedTrophies.default_value()
         );
-        assert_eq!(export.settings.hide_quit_users, Setting::HideQuitUsers.default_value());
+        assert_eq!(
+            export.settings.hide_quit_users,
+            Setting::HideQuitUsers.default_value()
+        );
         assert_eq!(
             export.settings.leaderboard_format,
             Setting::LeaderboardFormat.default_value()
@@ -445,7 +468,9 @@ mod tests {
         .await
         .expect("insert panel");
 
-        let export = build_export(&db, 1, ts(1_700_000_000)).await.expect("build export");
+        let export = build_export(&db, 1, ts(1_700_000_000))
+            .await
+            .expect("build export");
 
         assert!(export.guild.is_safe);
         assert_eq!(export.settings.dedication_display, 0);
@@ -456,7 +481,10 @@ mod tests {
         // Trophies: only guild 1, insertion (UUIDv7) order.
         let names: Vec<&str> = export.trophies.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, vec!["Gold", "Bronze"]);
-        assert_eq!(export.trophies[0].creator_user_id.as_deref(), Some("9007199254740993"));
+        assert_eq!(
+            export.trophies[0].creator_user_id.as_deref(),
+            Some("9007199254740993")
+        );
         assert_eq!(export.trophies[0].legacy_id.as_deref(), Some("7"));
         assert!(export.trophies[0].signed);
 
@@ -476,10 +504,12 @@ mod tests {
 
         assert_eq!(export.role_awards.len(), 2);
         assert!(export.role_awards.iter().all(|a| a.role_id == "555"));
-        assert!(export
-            .role_awards
-            .iter()
-            .all(|a| export.trophies.iter().any(|t| t.id == a.trophy_id)));
+        assert!(
+            export
+                .role_awards
+                .iter()
+                .all(|a| export.trophies.iter().any(|t| t.id == a.trophy_id))
+        );
 
         // Rewards ordered by requirement ascending.
         assert_eq!(
@@ -492,7 +522,10 @@ mod tests {
         );
 
         let panel = export.panel.expect("panel exported");
-        assert_eq!((panel.channel_id.as_str(), panel.message_id.as_str()), ("333", "444"));
+        assert_eq!(
+            (panel.channel_id.as_str(), panel.message_id.as_str()),
+            ("333", "444")
+        );
         assert_eq!(panel.kind, "users");
     }
 

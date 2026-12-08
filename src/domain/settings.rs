@@ -179,11 +179,29 @@ mod tests {
         .await
         .expect("insert explicit settings row");
 
-        assert_eq!(get_setting(&db, 1, Setting::DedicationDisplay).await.unwrap(), 0);
+        assert_eq!(
+            get_setting(&db, 1, Setting::DedicationDisplay)
+                .await
+                .unwrap(),
+            0
+        );
         assert_eq!(get_setting(&db, 1, Setting::StackRoles).await.unwrap(), 0);
-        assert_eq!(get_setting(&db, 1, Setting::HideUnusedTrophies).await.unwrap(), 0);
-        assert_eq!(get_setting(&db, 1, Setting::HideQuitUsers).await.unwrap(), 1);
-        assert_eq!(get_setting(&db, 1, Setting::LeaderboardFormat).await.unwrap(), 3);
+        assert_eq!(
+            get_setting(&db, 1, Setting::HideUnusedTrophies)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            get_setting(&db, 1, Setting::HideQuitUsers).await.unwrap(),
+            1
+        );
+        assert_eq!(
+            get_setting(&db, 1, Setting::LeaderboardFormat)
+                .await
+                .unwrap(),
+            3
+        );
     }
 
     #[tokio::test]

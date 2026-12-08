@@ -18,11 +18,16 @@
 
 use poise::serenity_prelude as serenity;
 
-use crate::bot::{buttons, util, Context, Error};
+use crate::bot::{Context, Error, buttons, util};
 use crate::i18n;
 
 /// Remove all images and data about your server from the bot and kick it.
-#[poise::command(slash_command, guild_only, default_member_permissions = "ADMINISTRATOR", required_permissions = "ADMINISTRATOR")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "ADMINISTRATOR",
+    required_permissions = "ADMINISTRATOR"
+)]
 pub async fn forgetme(ctx: Context<'_>) -> Result<(), Error> {
     let locale = util::locale(&ctx);
     let guild_id = util::require_guild_id(&ctx)?;
@@ -51,13 +56,19 @@ pub async fn forgetme(ctx: Context<'_>) -> Result<(), Error> {
         .colour(util::COLOR_ERROR);
 
     let components = vec![serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(buttons::custom_id(buttons::ForgetmeButton::Confirm, issued_at))
-            .style(serenity::ButtonStyle::Danger)
-            .emoji('🧹')
-            .label(i18n::t(&locale, "forgetme-button-confirm")),
-        serenity::CreateButton::new(buttons::custom_id(buttons::ForgetmeButton::Cancel, issued_at))
-            .style(serenity::ButtonStyle::Secondary)
-            .label(i18n::t(&locale, "forgetme-button-cancel")),
+        serenity::CreateButton::new(buttons::custom_id(
+            buttons::ForgetmeButton::Confirm,
+            issued_at,
+        ))
+        .style(serenity::ButtonStyle::Danger)
+        .emoji('🧹')
+        .label(i18n::t(&locale, "forgetme-button-confirm")),
+        serenity::CreateButton::new(buttons::custom_id(
+            buttons::ForgetmeButton::Cancel,
+            issued_at,
+        ))
+        .style(serenity::ButtonStyle::Secondary)
+        .label(i18n::t(&locale, "forgetme-button-cancel")),
     ])];
 
     ctx.send(

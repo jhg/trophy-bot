@@ -242,8 +242,8 @@ mod tests {
             .expect("fixture"),
         };
         let mut report = ImportReport::default();
-        let mut guilds = prepare(&data, chrono::Utc::now().naive_utc(), &mut report)
-            .expect("prepare fixture");
+        let mut guilds =
+            prepare(&data, chrono::Utc::now().naive_utc(), &mut report).expect("prepare fixture");
         let filename = format!("400/{}.gif", guilds[0].trophies[0].id);
         record_downloads(
             &mut guilds,
@@ -256,7 +256,10 @@ mod tests {
             }],
             vec![None],
         );
-        assert_eq!(guilds[0].trophies[0].image.as_deref(), Some(filename.as_str()));
+        assert_eq!(
+            guilds[0].trophies[0].image.as_deref(),
+            Some(filename.as_str())
+        );
         assert_eq!(report.downloaded_images.len(), 1);
         assert_eq!(report.downloaded_images[0].filename, filename);
         assert!(report.expired_image_urls.is_empty());
