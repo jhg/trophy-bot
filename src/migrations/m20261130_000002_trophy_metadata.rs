@@ -11,7 +11,12 @@ impl MigrationTrait for Migration {
             .alter_table(
                 Table::alter()
                     .table("user_trophies")
-                    .add_column(ColumnDef::new("awarded_at_known").boolean().not_null().default(false))
+                    .add_column(
+                        ColumnDef::new("awarded_at_known")
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
                     .to_owned(),
             )
             .await?;
@@ -56,10 +61,22 @@ async fn change_limits(
                 Table::alter()
                     .table("trophies")
                     .modify_column(ColumnDef::new("name").string_len(name).not_null())
-                    .modify_column(ColumnDef::new("normalized_name").string_len(normalized_name).not_null())
-                    .modify_column(ColumnDef::new("description").string_len(description).not_null())
+                    .modify_column(
+                        ColumnDef::new("normalized_name")
+                            .string_len(normalized_name)
+                            .not_null(),
+                    )
+                    .modify_column(
+                        ColumnDef::new("description")
+                            .string_len(description)
+                            .not_null(),
+                    )
                     .modify_column(ColumnDef::new("emoji").string_len(emoji).not_null())
-                    .modify_column(ColumnDef::new("dedication_text").string_len(dedication).null())
+                    .modify_column(
+                        ColumnDef::new("dedication_text")
+                            .string_len(dedication)
+                            .null(),
+                    )
                     .modify_column(ColumnDef::new("details").string_len(details).not_null())
                     .to_owned(),
             )
