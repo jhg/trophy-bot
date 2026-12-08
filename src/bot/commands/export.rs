@@ -25,7 +25,7 @@ use crate::i18n;
 /// Discriminator so consumers can recognize the file.
 pub const EXPORT_FORMAT: &str = "trophy-bot-guild-export";
 /// Bump when the export shape changes incompatibly.
-pub const EXPORT_VERSION: u32 = 2;
+pub const EXPORT_VERSION: u32 = 3;
 
 /// Export the bot's data
 #[poise::command(slash_command, guild_only, default_member_permissions = "ADMINISTRATOR", required_permissions = "ADMINISTRATOR")]
@@ -193,6 +193,7 @@ impl From<role_rewards::Model> for RewardExport {
 pub struct PanelExport {
     pub channel_id: String,
     pub message_id: String,
+    pub kind: String,
 }
 
 impl From<leaderboard_panels::Model> for PanelExport {
@@ -200,6 +201,7 @@ impl From<leaderboard_panels::Model> for PanelExport {
         Self {
             channel_id: p.channel_id.to_string(),
             message_id: p.message_id.to_string(),
+            kind: p.kind,
         }
     }
 }
@@ -435,6 +437,7 @@ mod tests {
             guild_id: Set(1),
             channel_id: Set(333),
             message_id: Set(444),
+            kind: Set("users".to_owned()),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
@@ -490,6 +493,7 @@ mod tests {
 
         let panel = export.panel.expect("panel exported");
         assert_eq!((panel.channel_id.as_str(), panel.message_id.as_str()), ("333", "444"));
+        assert_eq!(panel.kind, "users");
     }
 
     #[tokio::test]

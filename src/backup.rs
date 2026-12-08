@@ -76,6 +76,7 @@ const SCHEMA_ROLE_TROPHY: &str = "m20261130_000001_role_trophies";
 const SCHEMA_TROPHY_METADATA: &str = "m20261130_000002_trophy_metadata";
 const SCHEMA_TROPHY_ROLE: &str = "m20261130_000003_trophy_roles";
 const SCHEMA_ROLE_AWARD: &str = "m20261208_000001_award_trophies_to_roles";
+const SCHEMA_PANEL_KIND: &str = "m20261208_000002_leaderboard_panel_kind";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ItemMeta {
@@ -494,7 +495,7 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                 SCHEMA_INITIAL => &PRE_ROLE_TROPHY_TABLES,
                 SCHEMA_ROLE_TROPHY | SCHEMA_TROPHY_METADATA => &PRE_TROPHY_ROLE_TABLES,
                 SCHEMA_TROPHY_ROLE => &PRE_ROLE_AWARD_TABLES,
-                SCHEMA_ROLE_AWARD => &TABLES,
+                SCHEMA_ROLE_AWARD | SCHEMA_PANEL_KIND => &TABLES,
                 other => bail!("unsupported backup schema version: {other}"),
             };
             ensure!(

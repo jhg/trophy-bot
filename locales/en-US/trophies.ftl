@@ -13,4 +13,8 @@ trophies-guild-hidden = { $hidden ->
 }
 trophies-guild-empty = This server has no trophies yet.
 trophies-guild-row = { $emoji } { $name }{ $value }
+trophies-role-title = { $role }'s Trophies
+trophies-role-total = Total role score: **{ $score }** :medal:
+trophies-role-empty = This role has no trophies yet.
+trophies-role-row = { $emoji } { $name }{ $value } _x{ $count }_ — last awarded { $awarded_at }
 trophies-footer-page = Page { $page } of { $last }

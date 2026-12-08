@@ -25,7 +25,7 @@ use sea_orm::{
 };
 
 use crate::bot::{Context, Data, Error, util};
-use crate::entities::{bot_stats, guilds, trophies, user_trophies};
+use crate::entities::{bot_stats, guilds, role_trophies, trophies, user_trophies};
 use crate::i18n::{self, LanguageIdentifier};
 
 /// `bot_stats` row holding lifetime successful command runs. Matches the
@@ -100,7 +100,7 @@ pub struct StatsSnapshot {
     pub guilds: u64,
     /// `COUNT(*)` of trophy definitions.
     pub trophies: u64,
-    /// `COUNT(*)` of individual awards (`user_trophies` rows).
+    /// `COUNT(*)` of individual user and role award rows.
     pub awards: u64,
     /// Lifetime command runs: imported historical total + successful runs
     /// recorded post-cutover. `0` when the counter row does not exist yet.
@@ -117,10 +117,15 @@ pub async fn load_snapshot<C: ConnectionTrait>(db: &C) -> anyhow::Result<StatsSn
         .count(db)
         .await
         .context("counting trophies")?;
-    let awards = user_trophies::Entity::find()
+    let user_awards = user_trophies::Entity::find()
         .count(db)
         .await
         .context("counting awards")?;
+    let role_awards = role_trophies::Entity::find()
+        .count(db)
+        .await
+        .context("counting role awards")?;
+    let awards = user_awards + role_awards;
     let command_runs = bot_stats::Entity::find()
         .filter(bot_stats::Column::Name.eq(TOTAL_COUNTER))
         .one(db)
@@ -283,12 +288,25 @@ mod tests {
         seed_award(&db, 100, 500, gold).await;
         seed_award(&db, 100, 500, gold).await;
         seed_award(&db, 100, 501, gold).await;
+        role_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(100),
+            role_id: Set(700),
+            trophy_id: Set(gold),
+            awarded_by: Set(None),
+            awarded_at: Set(now()),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
         seed_counter(&db, TOTAL_COUNTER, 104_913).await;
 
         let snapshot = load_snapshot(&db).await.expect("load snapshot");
         assert_eq!(
             snapshot,
-            StatsSnapshot { guilds: 2, trophies: 2, awards: 3, command_runs: 104_913 }
+            StatsSnapshot { guilds: 2, trophies: 2, awards: 4, command_runs: 104_913 }
         );
     }
 

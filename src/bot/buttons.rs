@@ -318,8 +318,22 @@ async fn handle_show_holders(
             ),
         )
         .await?;
-    let (embed, components) =
-        commands::holders::render(&data.db, guild_id.get() as i64, trophy_id, locale, 1).await?;
+    let role_names = ctx.cache.guild(guild_id).map(|guild| {
+        guild
+            .roles
+            .iter()
+            .map(|(id, role)| (id.get() as i64, role.name.clone()))
+            .collect()
+    });
+    let (embed, components) = commands::holders::render(
+        &data.db,
+        guild_id.get() as i64,
+        trophy_id,
+        locale,
+        1,
+        role_names.as_ref(),
+    )
+    .await?;
     component
         .edit_response(
             &ctx.http,
@@ -373,13 +387,49 @@ async fn handle_trophy_page(
             )
             .await?
         }
+        commands::trophies::ListKind::Role(role_id) => {
+            let role_name = ctx
+                .cache
+                .guild(guild_id)
+                .and_then(|guild| {
+                    guild
+                        .roles
+                        .get(&serenity::RoleId::new(role_id))
+                        .map(|role| role.name.clone())
+                })
+                .unwrap_or_else(|| {
+                    i18n::t_args(&locale, "common-role-deleted", &[("id", role_id.into())])
+                });
+            let title = i18n::t_args(
+                &locale,
+                "trophies-role-title",
+                &[("role", role_name.into())],
+            );
+            commands::trophies::render_role(
+                data,
+                guild_id.get() as i64,
+                i64::try_from(role_id)?,
+                title,
+                &locale,
+                requested,
+            )
+            .await?
+        }
         commands::trophies::ListKind::Holders(trophy_id) => {
+            let role_names = ctx.cache.guild(guild_id).map(|guild| {
+                guild
+                    .roles
+                    .iter()
+                    .map(|(id, role)| (id.get() as i64, role.name.clone()))
+                    .collect()
+            });
             commands::holders::render(
                 &data.db,
                 guild_id.get() as i64,
                 trophy_id,
                 &locale,
                 requested,
+                role_names.as_ref(),
             )
             .await?
         }
@@ -482,7 +532,13 @@ async fn handle_trophy_delete(
 
             // 1. Hard delete (FK cascade wipes the awards) — F10 semantics,
             //    shared with the old direct path.
-            let affected = delete::delete_trophy(&data.db, trophy.id).await?;
+            let deleted_awards = delete::delete_trophy(&data.db, trophy.id).await?;
+            if !deleted_awards.affected_users.is_empty() {
+                data.panel_signal.notify(guild_id.get() as i64);
+            }
+            if deleted_awards.removed_role_awards > 0 {
+                data.panel_signal.notify_roles(guild_id.get() as i64);
+            }
 
             // 2. Rewrite the confirmation with the success embed. The delete
             //    is committed, so a failed edit must NOT abort the flow:
@@ -518,7 +574,7 @@ async fn handle_trophy_delete(
             //    logged — an engine hiccup after the committed delete must
             //    not stop the remaining users from recomputing.
             let bot_id = ctx.cache.current_user().id;
-            for user_id in affected {
+            for user_id in deleted_awards.affected_users {
                 if let Err(err) = reward_apply::apply_rewards_via(
                     &data.db,
                     ctx,
@@ -946,6 +1002,7 @@ mod tests {
             guild_id: Set(guild_id),
             channel_id: Set(600),
             message_id: Set(700),
+            kind: Set("users".to_owned()),
             created_at: Set(now()),
             updated_at: Set(now()),
         }

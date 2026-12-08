@@ -14,6 +14,14 @@ See [Rust behavior](rust-parity-plan.md) for current fixes.
 The Rust-only `/role-trophies` and `/trophy-roles` commands are documented in
 [Role-triggered trophies](role-trophies.md).
 
+## Rust behavior
+
+`/panel create [kind]` stores one public leaderboard per guild. `kind` selects
+`users` (default) or `roles`; both use the same event-driven refresh and
+reconciliation path. Refresh signals target the changed board type, and
+simultaneous user and role changes are coalesced. Existing and imported panels
+remain user panels. Deleting a trophy refreshes panels whose scores changed.
+
 Legacy setting defaults are `dedication_display=2`, `stack_roles=1`,
 `hide_unused_trophies=1`, `hide_quit_users=0`, and `leaderboard_format=0`.
 The Rust schema keeps these defaults; see [schema](schema.md).

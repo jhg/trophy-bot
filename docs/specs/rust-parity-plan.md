@@ -7,8 +7,9 @@ code and its tests; the Node specs remain historical evidence.
 
 ## Commands and permissions
 
-- `/holders trophy [page]` is new: it lists distinct users holding a trophy,
-  with copy counts, including users who left. It uses 10 users per page.
+- `/holders trophy [page]` is new: it lists distinct users and roles holding a
+  trophy, with copy counts and separate recipient totals. It uses 10 rows of
+  each recipient type per page.
 - `/award`, `/revoke`, and `/clear` accept either a user or a role (exactly
   one). `/award role` inserts one row per copy in `role_trophies`;
   `/revoke role` removes the newest copies; `/clear role` removes all role
@@ -17,6 +18,13 @@ code and its tests; the Node specs remain historical evidence.
 - `/leaderboard kind:roles` ranks roles by `SUM(trophy.value)`, includes
   zero totals, and shows deleted roles as deleted. It needs no member lookups
   and ignores `hide_quit_users` and `leaderboard_format`.
+- `/trophies role` lists a role's aggregated awards and score. `/trophies guild`
+  counts awards to users and roles when deciding whether a trophy is used.
+- `/stats` and the rotating profile activity count both user and role award
+  rows. Trophy definitions remain a separate count.
+- `/panel create kind:roles` creates a persistent role leaderboard; users remain
+  the default. The `leaderboard_panels.kind` migration defaults existing panels
+  to users, and refreshes target only the affected board type.
 - `/trophies` and `/holders` use public previous/next buttons when needed.
 - `/show` has a public button that opens a separate, paginated `/holders` list
   in the original message's locale; the trophy card stays visible.

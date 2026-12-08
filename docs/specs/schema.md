@@ -131,6 +131,7 @@ remove roles already granted. Both tables cascade with guild deletion.
 | guild_id | i64 | PK, FK guilds ON DELETE CASCADE | one panel per guild |
 | channel_id | i64 | NOT NULL | |
 | message_id | i64 | NOT NULL | |
+| kind | text | NOT NULL default `users` | `users` or `roles`; additive migration preserves existing panels as user boards |
 | created_at / updated_at | timestamp | NOT NULL | updated_at records the last successful render |
 
 ## bot_stats — key/value counters

@@ -804,6 +804,7 @@ async fn insert_panels<C: ConnectionTrait>(
                 guild_id: Set(g.id),
                 channel_id: Set(p.channel_id),
                 message_id: Set(p.message_id),
+                kind: Set("users".to_owned()),
                 created_at: Set(now),
                 updated_at: Set(now),
             })
@@ -1240,6 +1241,7 @@ mod tests {
             .expect("guild 100 panel");
         assert_eq!(panel.channel_id, 901);
         assert_eq!(panel.message_id, 900);
+        assert_eq!(panel.kind, "users");
         assert!(
             leaderboard_panels::Entity::find_by_id(300)
                 .one(&db)

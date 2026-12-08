@@ -9,6 +9,7 @@ mod m20261130_000001_role_trophies;
 mod m20261130_000002_trophy_metadata;
 mod m20261130_000003_trophy_roles;
 mod m20261208_000001_award_trophies_to_roles;
+mod m20261208_000002_leaderboard_panel_kind;
 
 pub struct Migrator;
 
@@ -21,6 +22,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261130_000002_trophy_metadata::Migration),
             Box::new(m20261130_000003_trophy_roles::Migration),
             Box::new(m20261208_000001_award_trophies_to_roles::Migration),
+            Box::new(m20261208_000002_leaderboard_panel_kind::Migration),
         ]
     }
 }
@@ -200,7 +202,10 @@ mod tests {
         let db = Database::connect(options).await.unwrap();
         Migrator::up(&db, Some(2)).await.unwrap();
         insert_guild(&db, 1).await;
-        let trophy = trophy_active_model(1, "Gold", "gold").insert(&db).await.unwrap();
+        let trophy = trophy_active_model(1, "Gold", "gold")
+            .insert(&db)
+            .await
+            .unwrap();
 
         let insert_old_award = |awarded_by| user_trophies::ActiveModel {
             id: Set(Uuid::now_v7()),
@@ -218,12 +223,57 @@ mod tests {
         let manual_id = *manual.id.as_ref();
         let unknown_id = *unknown.id.as_ref();
         for award in [manual, unknown] {
-            user_trophies::Entity::insert(award).exec_without_returning(&db).await.unwrap();
+            user_trophies::Entity::insert(award)
+                .exec_without_returning(&db)
+                .await
+                .unwrap();
         }
 
         Migrator::up(&db, None).await.unwrap();
-        assert!(user_trophies::Entity::find_by_id(manual_id).one(&db).await.unwrap().unwrap().awarded_at_known);
-        assert!(!user_trophies::Entity::find_by_id(unknown_id).one(&db).await.unwrap().unwrap().awarded_at_known);
+        assert!(
+            user_trophies::Entity::find_by_id(manual_id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .awarded_at_known
+        );
+        assert!(
+            !user_trophies::Entity::find_by_id(unknown_id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .awarded_at_known
+        );
+    }
+
+    #[tokio::test]
+    async fn panel_kind_migration_preserves_existing_panels_as_user_boards() {
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1).sqlx_logging(false);
+        let db = Database::connect(options).await.unwrap();
+        Migrator::up(&db, Some(5)).await.unwrap();
+        insert_guild(&db, 1).await;
+        db.execute_unprepared("INSERT INTO leaderboard_panels (guild_id, channel_id, message_id, created_at, updated_at) VALUES (1, 2, 3, '2026-01-01 00:00:00', '2026-01-01 00:00:00')").await.unwrap();
+
+        Migrator::up(&db, Some(1)).await.unwrap();
+        let panel = leaderboard_panels::Entity::find_by_id(1)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (panel.channel_id, panel.message_id, panel.kind.as_str()),
+            (2, 3, "users")
+        );
+        let mut old_backup_row = serde_json::to_value(panel).unwrap();
+        old_backup_row.as_object_mut().unwrap().remove("kind");
+        let restored: leaderboard_panels::Model = serde_json::from_value(old_backup_row).unwrap();
+        assert_eq!(
+            restored.kind, "users",
+            "backup rows predating panel kinds retain their default"
+        );
     }
 
     #[tokio::test]
@@ -415,6 +465,7 @@ mod tests {
             guild_id: Set(guild.id),
             channel_id: Set(631_540_341_148_876_802),
             message_id: Set(985_219_082_662_064_178),
+            kind: Set("users".to_owned()),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
@@ -721,6 +772,7 @@ mod tests {
             guild_id: Set(guild.id),
             channel_id: Set(1),
             message_id: Set(2),
+            kind: Set("users".to_owned()),
             created_at: Set(now()),
             updated_at: Set(now()),
         }

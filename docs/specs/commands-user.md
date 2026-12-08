@@ -14,3 +14,19 @@ also adds `/holders`; see [Rust behavior](rust-parity-plan.md).
 `/trophystats` is an empty file and was never registered. Node's selection of a
 trophy uses raw numeric IDs or a first-match substring search
 (`globals.js:121-147`); Rust uses unique names and autocomplete.
+
+## Rust behavior
+
+- `/trophies user`, `/trophies role`, and `/trophies guild` show awards to a
+  member, a role, or the server's trophy catalog. User and role views group
+  duplicates, show the aggregate score and paginate by ten trophies. Role
+  awards show their latest award time.
+- `/trophies guild` treats a trophy as used when it has at least one user or
+  role award. The unused-trophy setting hides it only when neither recipient
+  type has an award.
+- `/holders trophy` reports distinct user and role recipients, their copy
+  counts, and separate totals. Pages retain the locale used by the command.
+- `/leaderboard kind:roles` ranks role recipients. `/panel create kind:roles`
+  creates a persistent role leaderboard panel; the default remains users.
+- `/stats` and the rotating profile activity count individual awards from
+  both recipient tables. Trophy definitions remain a separate total.

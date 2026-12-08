@@ -19,3 +19,7 @@ commands are indexed in [README.md](README.md).
 command counters before execution, including failed commands
 (`events/command.js:46-49`). The Rust fixes and intentional differences are
 summarized in [Rust behavior](rust-parity-plan.md).
+
+Rust `/stats` uses live database counts for guilds, trophy definitions, and
+all individual awards to users and roles. Cache sizes, uptime, registered
+commands, and successful command runs are reported separately.

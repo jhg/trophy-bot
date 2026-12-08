@@ -6,6 +6,10 @@ unrelated to `/award role`, `/revoke role`, `/clear role`, and
 Role recipients are stored in `role_trophies`; role-trigger rules use
 `role_trophy_rules` and `role_trophy_observations`.
 
+`/trophies role` lists trophies awarded directly to that role, and
+`/holders` includes roles alongside users. These read `role_trophies` and are
+separate from role-trigger automation.
+
 `/role-trophies add role trophy [mode]`, `list [page]`, and `remove role trophy`
 require Manage Server. Up to 200 rules can be configured per server. A role used
 as a score reward in `/rewards` cannot be used as a trigger.

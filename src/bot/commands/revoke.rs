@@ -181,6 +181,8 @@ pub async fn revoke(
             .await;
         }
 
+        ctx.data().panel_signal.notify_roles(guild_id.get() as i64);
+
         let description = i18n::t_args(
             &locale,
             "revoke-role-revoked",

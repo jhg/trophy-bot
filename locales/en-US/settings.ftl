@@ -23,7 +23,7 @@ settings-stack-roles-option-0 = Stack Roles
 settings-stack-roles-option-1 = Only Highest Reward
 
 settings-hide-unused-trophies-name = Hide Unused Trophies
-settings-hide-unused-trophies-description = If true, any trophies that were not given to anyone will be hidden for users without the Manage Server permission.
+settings-hide-unused-trophies-description = If true, trophies awarded to neither users nor roles are hidden for users without the Manage Server permission.
 settings-hide-unused-trophies-option-0 = Hide Unused Trophies
 settings-hide-unused-trophies-option-1 = Show Unused Trophies
 

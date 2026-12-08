@@ -19,7 +19,7 @@ use crate::bot::util::{self, paginate};
 use crate::bot::{Context, Error};
 use crate::domain::queries;
 use crate::domain::settings::{self, Setting};
-use crate::entities::{trophies, user_trophies};
+use crate::entities::{role_trophies, trophies, user_trophies};
 use crate::i18n;
 
 /// Rows per page, both subcommands (legacy `getPage(list, 10, page)`).
@@ -29,6 +29,7 @@ pub const PER_PAGE: usize = 10;
 pub(crate) enum ListKind {
     Guild,
     User(u64),
+    Role(u64),
     Holders(Uuid),
 }
 
@@ -45,6 +46,7 @@ impl Navigation {
         let kind = match self.kind {
             ListKind::Guild => "g".to_owned(),
             ListKind::User(id) => format!("u{id}"),
+            ListKind::Role(id) => format!("r{id}"),
             ListKind::Holders(id) => format!("h{}", id.simple()),
         };
         format!(
@@ -70,6 +72,7 @@ impl Navigation {
         let kind = match parts.next()? {
             "g" => ListKind::Guild,
             value if value.starts_with('u') => ListKind::User(value[1..].parse().ok()?),
+            value if value.starts_with('r') => ListKind::Role(value[1..].parse().ok()?),
             value => ListKind::Holders(Uuid::parse_str(value.strip_prefix('h')?).ok()?),
         };
         let page = parts.next()?.parse().ok()?;
@@ -142,7 +145,7 @@ pub(crate) fn navigation_components(
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("user", "guild"),
+    subcommands("user", "role", "guild"),
     subcommand_required
 )]
 pub async fn trophies(_ctx: Context<'_>) -> Result<(), Error> {
@@ -150,7 +153,40 @@ pub async fn trophies(_ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Show the trophies any user has.
+/// Show the trophies awarded directly to a role.
+#[poise::command(slash_command, guild_only)]
+async fn role(
+    ctx: Context<'_>,
+    #[description = "Role to check trophies for"] role: serenity::Role,
+    #[description = "Page to look at"] page: Option<i64>,
+) -> Result<(), Error> {
+    let guild_id = util::require_guild_id(&ctx)?.get() as i64;
+    let role_id = i64::try_from(role.id.get())?;
+    let locale = util::locale(&ctx);
+    let title = i18n::t_args(
+        &locale,
+        "trophies-role-title",
+        &[("role", role.name.into())],
+    );
+    let (embed, components) = render_role(
+        ctx.data(),
+        guild_id,
+        role_id,
+        title,
+        &locale,
+        page.unwrap_or(1),
+    )
+    .await?;
+    ctx.send(
+        poise::CreateReply::default()
+            .embed(embed)
+            .components(components),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Show the trophies awarded to a member.
 #[poise::command(slash_command, guild_only)]
 async fn user(
     ctx: Context<'_>,
@@ -166,7 +202,10 @@ async fn user(
         "trophies-user-title",
         &[(
             "name",
-            target.global_name.as_deref().unwrap_or(&target.name)
+            target
+                .global_name
+                .as_deref()
+                .unwrap_or(&target.name)
                 .to_string()
                 .into(),
         )],
@@ -214,7 +253,10 @@ pub(crate) async fn render_user(
                     ("count", row.count.into()),
                 ];
                 let key = if let Some(at) = row.awarded_at {
-                    args.push(("awarded_at", format!("<t:{}:f>", at.and_utc().timestamp()).into()));
+                    args.push((
+                        "awarded_at",
+                        format!("<t:{}:f>", at.and_utc().timestamp()).into(),
+                    ));
                     "trophies-user-row-dated"
                 } else {
                     "trophies-user-row"
@@ -239,7 +281,56 @@ pub(crate) async fn render_user(
     ))
 }
 
-/// Show the trophies any guild has.
+pub(crate) async fn render_role(
+    data: &Data,
+    guild_id: i64,
+    role_id: i64,
+    title: String,
+    locale: &i18n::LanguageIdentifier,
+    page: i64,
+) -> Result<(serenity::CreateEmbed, Vec<serenity::CreateActionRow>), Error> {
+    let rows = role_trophy_rows(&data.db, guild_id, role_id).await?;
+    let score: i64 = rows.iter().map(|row| row.value as i64 * row.count).sum();
+    let (slice, current, last) = paginate(&rows, PER_PAGE, page);
+    let body = if slice.is_empty() {
+        i18n::t(locale, "trophies-role-empty")
+    } else {
+        slice
+            .iter()
+            .map(|row| {
+                i18n::t_args(
+                    locale,
+                    "trophies-role-row",
+                    &[
+                        ("emoji", row.emoji.clone().into()),
+                        ("name", row.name.clone().into()),
+                        ("value", value_markup(row.value).into()),
+                        ("count", row.count.into()),
+                        (
+                            "awarded_at",
+                            format!("<t:{}:f>", row.awarded_at.and_utc().timestamp()).into(),
+                        ),
+                    ],
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let total = i18n::t_args(locale, "trophies-role-total", &[("score", score.into())]);
+    let embed = serenity::CreateEmbed::new()
+        .title(title)
+        .description(format!("{total}\n\n{body}"))
+        .colour(util::COLOR_MAIN)
+        .footer(serenity::CreateEmbedFooter::new(page_footer(
+            locale, current, last,
+        )));
+    Ok((
+        embed,
+        navigation_components(ListKind::Role(role_id as u64), current, last, locale),
+    ))
+}
+
+/// Show all trophies created in this server, including those awarded to roles.
 #[poise::command(slash_command, guild_only)]
 async fn guild(
     ctx: Context<'_>,
@@ -341,6 +432,58 @@ pub struct GuildTrophyRow {
     pub used: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleTrophyRow {
+    pub emoji: String,
+    pub name: String,
+    pub value: i32,
+    pub count: i64,
+    pub awarded_at: chrono::NaiveDateTime,
+}
+
+pub async fn role_trophy_rows(
+    db: &impl ConnectionTrait,
+    guild_id: i64,
+    role_id: i64,
+) -> Result<Vec<RoleTrophyRow>, DbErr> {
+    let count = Alias::new("count");
+    let awarded_at = Alias::new("awarded_at");
+    let trophy_id = (trophies::Entity, trophies::Column::Id);
+    let stmt = Query::select()
+        .column((trophies::Entity, trophies::Column::Emoji))
+        .column((trophies::Entity, trophies::Column::Name))
+        .column((trophies::Entity, trophies::Column::Value))
+        .expr_as(Expr::col(trophy_id).count(), count)
+        .expr_as(
+            Expr::col((role_trophies::Entity, role_trophies::Column::AwardedAt)).max(),
+            awarded_at,
+        )
+        .from(role_trophies::Entity)
+        .inner_join(
+            trophies::Entity,
+            Expr::col(trophy_id).equals((role_trophies::Entity, role_trophies::Column::TrophyId)),
+        )
+        .and_where(Expr::col((role_trophies::Entity, role_trophies::Column::GuildId)).eq(guild_id))
+        .and_where(Expr::col((role_trophies::Entity, role_trophies::Column::RoleId)).eq(role_id))
+        .group_by_col(trophy_id)
+        .order_by((trophies::Entity, trophies::Column::Value), Order::Desc)
+        .order_by(trophy_id, Order::Asc)
+        .to_owned();
+    db.query_all(&stmt)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(RoleTrophyRow {
+                emoji: row.try_get_by_index(0)?,
+                name: row.try_get_by_index(1)?,
+                value: row.try_get_by_index(2)?,
+                count: row.try_get_by_index(3)?,
+                awarded_at: row.try_get_by_index(4)?,
+            })
+        })
+        .collect()
+}
+
 /// A user's awards aggregated per trophy (`COUNT(*)` grouped join over
 /// `user_trophies × trophies`), ordered by trophy value descending, then by
 /// trophy id ascending (UUIDv7 = creation order) for determinism.
@@ -393,27 +536,36 @@ pub async fn user_trophy_rows(
         .collect()
 }
 
-/// All trophies of a guild ordered by value descending (id ascending on
-/// ties), each flagged with whether any award references it (`EXISTS`
-/// subquery — no full award-array scans like the legacy bot).
+/// All trophies ordered by value descending, flagged if awarded to any user
+/// or role (`EXISTS` queries use the two award-table indexes).
 pub async fn guild_trophy_rows(
     db: &impl ConnectionTrait,
     guild_id: i64,
 ) -> Result<Vec<GuildTrophyRow>, DbErr> {
     let used = Alias::new("used");
     let trophy_id = (trophies::Entity, trophies::Column::Id);
-    let awards_exist = Query::select()
+    let user_awards_exist = Query::select()
         .expr(Expr::val(1))
         .from(user_trophies::Entity)
         .and_where(
             Expr::col((user_trophies::Entity, user_trophies::Column::TrophyId)).equals(trophy_id),
         )
         .to_owned();
+    let role_awards_exist = Query::select()
+        .expr(Expr::val(1))
+        .from(role_trophies::Entity)
+        .and_where(
+            Expr::col((role_trophies::Entity, role_trophies::Column::TrophyId)).equals(trophy_id),
+        )
+        .to_owned();
     let stmt = Query::select()
         .column((trophies::Entity, trophies::Column::Emoji))
         .column((trophies::Entity, trophies::Column::Name))
         .column((trophies::Entity, trophies::Column::Value))
-        .expr_as(Expr::exists(awards_exist), used)
+        .expr_as(
+            Expr::exists(user_awards_exist).or(Expr::exists(role_awards_exist)),
+            used,
+        )
         .from(trophies::Entity)
         .and_where(Expr::col((trophies::Entity, trophies::Column::GuildId)).eq(guild_id))
         .order_by((trophies::Entity, trophies::Column::Value), Order::Desc)
@@ -457,7 +609,12 @@ mod tests {
     #[test]
     fn navigation_round_trips_and_rejects_invalid_ids() {
         use super::{ListKind, Navigation};
-        for kind in [ListKind::Guild, ListKind::User(42), ListKind::Holders(Uuid::now_v7())] {
+        for kind in [
+            ListKind::Guild,
+            ListKind::User(42),
+            ListKind::Role(42),
+            ListKind::Holders(Uuid::now_v7()),
+        ] {
             for next in [false, true] {
                 let navigation = Navigation {
                     kind,
@@ -587,7 +744,7 @@ mod tests {
             .iter()
             .map(|c| c.name.as_ref())
             .collect();
-        assert_eq!(names, vec!["user", "guild"]);
+        assert_eq!(names, vec!["user", "role", "guild"]);
         for sub in &command.subcommands {
             let description = sub.description.as_deref().unwrap_or_default();
             assert!(
@@ -651,7 +808,9 @@ mod tests {
     }
 
     fn award_time() -> chrono::NaiveDateTime {
-        chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap().naive_utc()
+        chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            .unwrap()
+            .naive_utc()
     }
 
     #[tokio::test]
@@ -786,6 +945,19 @@ mod tests {
 
         award(&db, 1, 42, used_low).await;
         award(&db, 2, 42, other_guild).await; // must not mark guild-1 rows used
+        role_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(1),
+            role_id: Set(77),
+            trophy_id: Set(_unused_high),
+            awarded_by: Set(None),
+            awarded_at: Set(now()),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
 
         let rows = guild_trophy_rows(&db, 1).await.expect("query rows");
         assert_eq!(
@@ -795,7 +967,7 @@ mod tests {
                     emoji: "💎".into(),
                     name: "Diamond".into(),
                     value: 100,
-                    used: false
+                    used: true
                 },
                 GuildTrophyRow {
                     emoji: "🥉".into(),
@@ -805,6 +977,37 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn role_rows_group_copies_and_match_role_score() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        let gold = insert_trophy(&db, 1, "Gold", "🥇", 10).await;
+        let negative = insert_trophy(&db, 1, "Negative", "💀", -3).await;
+        for trophy_id in [gold, gold, negative] {
+            role_trophies::ActiveModel {
+                id: Set(Uuid::now_v7()),
+                guild_id: Set(1),
+                role_id: Set(42),
+                trophy_id: Set(trophy_id),
+                awarded_by: Set(None),
+                awarded_at: Set(now()),
+                created_at: Set(now()),
+                updated_at: Set(now()),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        let rows = role_trophy_rows(&db, 1, 42).await.unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| i64::from(r.value) * r.count)
+                .sum::<i64>(),
+            17
+        );
+        assert_eq!(rows.iter().map(|r| r.count).sum::<i64>(), 3);
     }
 
     #[tokio::test]
@@ -819,12 +1022,8 @@ mod tests {
         assert_eq!(all.len(), 2);
 
         // With setting Hide (0), only the used trophy remains.
-        let visible: Vec<&GuildTrophyRow> = all
-            .iter()
-            .filter(|row| row.used)
-            .collect();
+        let visible: Vec<&GuildTrophyRow> = all.iter().filter(|row| row.used).collect();
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].name, "Used");
-
     }
 }

@@ -7,6 +7,11 @@ SeaORM migrations before importing rows; it does not import
 `seaql_migrations` as data. The archive contains credentials, so restrict
 access to it.
 
+The manifest records the schema migration version. Older archives without
+role awards remain restorable; panels from before panel kinds default to user
+leaderboards. Guild JSON exports are separately versioned and include the
+panel kind.
+
 ```sh
 ./trophy-bot backup ./backup.tar.zst
 ./trophy-bot restore ./backup.tar.zst

@@ -3,8 +3,8 @@
 //! Spec: docs/specs/commands-admin.md §/panel "Rust target". Fixes owned
 //! here (rust-parity-plan §3):
 //! - F29: panels refresh **event-driven** — `/award`, `/revoke` and `/clear`
-//!   call [`PanelSignal::notify`], and a per-guild debounce coalesces bursts
-//!   (a 50-copy bulk award triggers ONE re-render). A low-frequency
+//!   notify the matching user or role board, and a per-guild debounce
+//!   coalesces bursts (a 50-copy bulk award triggers ONE re-render). A low-frequency
 //!   reconciliation sweep (~15 min) still walks every panel so drift from
 //!   missed signals or restarts heals itself — unlike the legacy loop
 //!   (60 s + 1 s/guild ≈ 42 min full cycle at production scale) it is a
@@ -65,22 +65,56 @@ const SWEEP_PACING: Duration = Duration::from_secs(1);
 /// Cheap cloneable handle used by score-changing commands to request a
 /// debounced panel refresh for a guild (F29).
 #[derive(Clone)]
-pub struct PanelSignal(mpsc::UnboundedSender<i64>);
+pub struct PanelSignal(mpsc::UnboundedSender<RefreshRequest>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoardTarget {
+    Users,
+    Roles,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RefreshRequest {
+    guild_id: i64,
+    target: BoardTarget,
+}
 
 impl PanelSignal {
     /// Fire-and-forget: never blocks a command handler. A send failure only
     /// happens when the updater task is gone (shutdown), so it is logged
     /// and swallowed.
     pub fn notify(&self, guild_id: i64) {
-        if self.0.send(guild_id).is_err() {
-            log::warn!("Panel updater not running; dropped refresh signal for guild {guild_id}");
+        if self
+            .0
+            .send(RefreshRequest {
+                guild_id,
+                target: BoardTarget::Users,
+            })
+            .is_err()
+        {
+            log::warn!("Panel updater not running; dropped a user-board refresh signal");
+        }
+    }
+
+    /// Request a role board refresh without rerendering user boards.
+    pub fn notify_roles(&self, guild_id: i64) {
+        if self
+            .0
+            .send(RefreshRequest {
+                guild_id,
+                target: BoardTarget::Roles,
+            })
+            .is_err()
+        {
+            log::warn!("Panel updater not running; dropped a role-board refresh signal");
         }
     }
 }
 
 /// Creates the signal channel pair: the sender goes into `Data`, the
 /// receiver into [`run`].
-pub fn signal_channel() -> (PanelSignal, mpsc::UnboundedReceiver<i64>) {
+pub(crate) fn signal_channel() -> (PanelSignal, mpsc::UnboundedReceiver<RefreshRequest>) {
     let (tx, rx) = mpsc::unbounded_channel();
     (PanelSignal(tx), rx)
 }
@@ -113,37 +147,60 @@ impl serenity::CacheHttp for CacheAndHttp {
 /// refreshes the panel once per window instead of starving it).
 pub(crate) struct DebounceQueue {
     delay: Duration,
-    pending: HashMap<i64, Instant>,
+    pending: HashMap<i64, (Instant, BoardTarget)>,
 }
 
 impl DebounceQueue {
     pub(crate) fn new(delay: Duration) -> Self {
-        Self { delay, pending: HashMap::new() }
+        Self {
+            delay,
+            pending: HashMap::new(),
+        }
     }
 
     /// Records a refresh request for `guild_id` observed at `now`.
+    #[cfg(test)]
     pub(crate) fn signal(&mut self, guild_id: i64, now: Instant) {
-        self.pending.entry(guild_id).or_insert(now + self.delay);
+        self.signal_target(guild_id, BoardTarget::Users, now);
+    }
+
+    fn signal_target(&mut self, guild_id: i64, target: BoardTarget, now: Instant) {
+        self.pending
+            .entry(guild_id)
+            .and_modify(|(_, pending)| {
+                *pending = if *pending == target {
+                    target
+                } else {
+                    BoardTarget::All
+                };
+            })
+            .or_insert((now + self.delay, target));
     }
 
     /// The earliest pending deadline, if any — what the run loop sleeps on.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        self.pending.values().min().copied()
+        self.pending.values().map(|(deadline, _)| *deadline).min()
     }
 
     /// Removes and returns the single earliest-due guild, if any. The run
     /// loop drains due guilds one per select-iteration (F1) so it stays
     /// responsive to shutdown and incoming signals instead of blocking on the
     /// whole batch; Serenity's HTTP layer paces the actual API calls.
+    #[cfg(test)]
     pub(crate) fn take_one_due(&mut self, now: Instant) -> Option<i64> {
+        self.take_one_due_refresh(now).map(|(guild_id, _)| guild_id)
+    }
+
+    fn take_one_due_refresh(&mut self, now: Instant) -> Option<(i64, BoardTarget)> {
         let guild_id = self
             .pending
             .iter()
-            .filter(|(_, deadline)| **deadline <= now)
-            .min_by_key(|(_, deadline)| **deadline)
+            .filter(|(_, (deadline, _))| *deadline <= now)
+            .min_by_key(|(_, (deadline, _))| *deadline)
             .map(|(guild_id, _)| *guild_id)?;
-        self.pending.remove(&guild_id);
-        Some(guild_id)
+        self.pending
+            .remove(&guild_id)
+            .map(|(_, target)| (guild_id, target))
     }
 }
 
@@ -156,7 +213,9 @@ pub(crate) async fn get_panel(
     db: &DatabaseConnection,
     guild_id: i64,
 ) -> anyhow::Result<Option<leaderboard_panels::Model>> {
-    Ok(leaderboard_panels::Entity::find_by_id(guild_id).one(db).await?)
+    Ok(leaderboard_panels::Entity::find_by_id(guild_id)
+        .one(db)
+        .await?)
 }
 
 /// Every panel record, in stable guild order (sweep input).
@@ -181,6 +240,20 @@ pub(crate) async fn save_panel(
     channel_id: i64,
     message_id: i64,
 ) -> anyhow::Result<()> {
+    save_panel_kind(db, guild_id, channel_id, message_id, "users").await
+}
+
+pub(crate) async fn save_panel_kind(
+    db: &DatabaseConnection,
+    guild_id: i64,
+    channel_id: i64,
+    message_id: i64,
+    kind: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        matches!(kind, "users" | "roles"),
+        "unsupported leaderboard panel kind"
+    );
     let now = chrono::Utc::now().naive_utc();
     let txn = db.begin().await?;
 
@@ -190,7 +263,11 @@ pub(crate) async fn save_panel(
         created_at: Set(now),
         updated_at: Set(now),
     })
-    .on_conflict(OnConflict::column(guilds::Column::Id).do_nothing().to_owned())
+    .on_conflict(
+        OnConflict::column(guilds::Column::Id)
+            .do_nothing()
+            .to_owned(),
+    )
     .exec_without_returning(&txn)
     .await?;
 
@@ -198,6 +275,7 @@ pub(crate) async fn save_panel(
         guild_id: Set(guild_id),
         channel_id: Set(channel_id),
         message_id: Set(message_id),
+        kind: Set(kind.to_owned()),
         created_at: Set(now),
         updated_at: Set(now),
     })
@@ -206,6 +284,7 @@ pub(crate) async fn save_panel(
             .update_columns([
                 leaderboard_panels::Column::ChannelId,
                 leaderboard_panels::Column::MessageId,
+                leaderboard_panels::Column::Kind,
                 leaderboard_panels::Column::UpdatedAt,
             ])
             .to_owned(),
@@ -219,7 +298,9 @@ pub(crate) async fn save_panel(
 
 /// Deletes the guild's panel record. Returns whether one existed.
 pub(crate) async fn remove_panel(db: &DatabaseConnection, guild_id: i64) -> anyhow::Result<bool> {
-    let result = leaderboard_panels::Entity::delete_by_id(guild_id).exec(db).await?;
+    let result = leaderboard_panels::Entity::delete_by_id(guild_id)
+        .exec(db)
+        .await?;
     Ok(result.rows_affected > 0)
 }
 
@@ -383,9 +464,10 @@ pub(crate) async fn delete_panel_message(
     http: impl AsRef<serenity::Http>,
     panel: &leaderboard_panels::Model,
 ) {
-    let (Ok(channel_id), Ok(message_id)) =
-        (u64::try_from(panel.channel_id), u64::try_from(panel.message_id))
-    else {
+    let (Ok(channel_id), Ok(message_id)) = (
+        u64::try_from(panel.channel_id),
+        u64::try_from(panel.message_id),
+    ) else {
         return; // Corrupt ids cannot address a real message.
     };
     if let Err(error) = serenity::ChannelId::new(channel_id)
@@ -419,15 +501,44 @@ pub(crate) async fn refresh_panel(
 
     let locale = i18n::resolve(None);
     let guild_name = guild_display_name(cache_http, guild_id, &locale).await;
-    let embed =
-        render::render_leaderboard(db, cache_http, guild_id, &guild_name, 1, &locale, false)
-            .await?;
+    let embed = if panel.kind == "roles" {
+        let role_names = cache_http
+            .cache()
+            .and_then(|cache| cache.guild(guild_id))
+            .map(|guild| {
+                guild
+                    .roles
+                    .iter()
+                    .map(|(id, role)| (id.get() as i64, role.name.clone()))
+                    .collect()
+            });
+        render::render_role_leaderboard(
+            db,
+            panel.guild_id,
+            role_names.as_ref(),
+            &guild_name,
+            1,
+            &locale,
+            false,
+        )
+        .await?
+    } else {
+        if panel.kind != "users" {
+            log::warn!(
+                "Unknown leaderboard panel kind for guild {}; rendering user leaderboard",
+                panel.guild_id
+            );
+        }
+        render::render_leaderboard(db, cache_http, guild_id, &guild_name, 1, &locale, false).await?
+    };
 
     let edit = serenity::ChannelId::new(channel)
         .edit_message(
             cache_http,
             serenity::MessageId::new(message),
-            serenity::EditMessage::new().content("\u{200b}").embed(embed),
+            serenity::EditMessage::new()
+                .content("\u{200b}")
+                .embed(embed),
         )
         .await;
 
@@ -457,10 +568,18 @@ async fn refresh_guild(
     db: &DatabaseConnection,
     cache_http: &impl serenity::CacheHttp,
     guild_id: i64,
+    target: BoardTarget,
 ) -> anyhow::Result<PanelFate> {
     match get_panel(db, guild_id).await? {
         None => Ok(PanelFate::NoPanel),
-        Some(panel) => refresh_panel(db, cache_http, &panel).await,
+        Some(panel)
+            if target == BoardTarget::All
+                || (target == BoardTarget::Roles && panel.kind == "roles")
+                || (target == BoardTarget::Users && panel.kind != "roles") =>
+        {
+            refresh_panel(db, cache_http, &panel).await
+        }
+        Some(_) => Ok(PanelFate::NoPanel),
     }
 }
 
@@ -478,7 +597,10 @@ async fn reconcile_all(
             return;
         }
     };
-    log::info!("Panel reconciliation sweep started: {} panels", panels.len());
+    log::info!(
+        "Panel reconciliation sweep started: {} panels",
+        panels.len()
+    );
 
     let (mut updated, mut removed, mut kept) = (0usize, 0usize, 0usize);
     for panel in &panels {
@@ -492,7 +614,10 @@ async fn reconcile_all(
             Ok(_) => kept += 1,
             Err(error) => {
                 kept += 1;
-                log::error!("Panel sweep refresh failed (guild={}): {error:#}", panel.guild_id);
+                log::error!(
+                    "Panel sweep refresh failed (guild={}): {error:#}",
+                    panel.guild_id
+                );
             }
         }
         tokio::time::sleep(SWEEP_PACING).await;
@@ -549,12 +674,10 @@ impl SweepSlot {
 pub async fn run(
     db: DatabaseConnection,
     cache_http: CacheAndHttp,
-    mut signals: mpsc::UnboundedReceiver<i64>,
+    mut signals: mpsc::UnboundedReceiver<RefreshRequest>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    log::info!(
-        "Panel updater started (debounce {DEBOUNCE:?}, sweep every {SWEEP_INTERVAL:?})"
-    );
+    log::info!("Panel updater started (debounce {DEBOUNCE:?}, sweep every {SWEEP_INTERVAL:?})");
     let mut queue = DebounceQueue::new(DEBOUNCE);
     let mut sweep_slot = SweepSlot::new();
     let mut sweep = tokio::time::interval_at(
@@ -578,7 +701,7 @@ pub async fn run(
                 }
             }
             received = signals.recv() => match received {
-                Some(guild_id) => queue.signal(guild_id, Instant::now()),
+                Some(request) => queue.signal_target(request.guild_id, request.target, Instant::now()),
                 None => break, // every command handle dropped — shutting down
             },
             // The sweep runs on its own task (SweepSlot) so this loop keeps
@@ -599,8 +722,8 @@ pub async fn run(
             // signal handling (F1). Remaining due guilds re-fire immediately
             // (their deadline is already past), interleaved with the other arms.
             _ = tokio::time::sleep_until(wake), if deadline.is_some() => {
-                if let Some(guild_id) = queue.take_one_due(Instant::now()) {
-                    match refresh_guild(&db, &cache_http, guild_id).await {
+                if let Some((guild_id, target)) = queue.take_one_due_refresh(Instant::now()) {
+                    match refresh_guild(&db, &cache_http, guild_id, target).await {
                         Ok(fate) => log::debug!("Panel refresh for guild {guild_id}: {fate:?}"),
                         Err(error) => {
                             log::error!("Panel refresh failed (guild={guild_id}): {error:#}");
@@ -697,6 +820,19 @@ mod tests {
         assert_eq!(queue.next_deadline(), Some(start + Duration::from_secs(11)));
     }
 
+    #[test]
+    fn debounce_merges_user_and_role_updates_without_moving_deadline() {
+        let start = Instant::now();
+        let mut queue = DebounceQueue::new(Duration::from_secs(5));
+        queue.signal_target(1, BoardTarget::Users, start);
+        queue.signal_target(1, BoardTarget::Roles, start + Duration::from_secs(2));
+        assert_eq!(queue.next_deadline(), Some(start + Duration::from_secs(5)));
+        assert_eq!(
+            queue.take_one_due_refresh(start + Duration::from_secs(5)),
+            Some((1, BoardTarget::All))
+        );
+    }
+
     // --- persistence (sqlite::memory:) ---
 
     #[tokio::test]
@@ -722,7 +858,10 @@ mod tests {
             .await
             .expect("query")
             .expect("row");
-        assert!(guild.is_safe, "upsert must not overwrite the existing guild row");
+        assert!(
+            guild.is_safe,
+            "upsert must not overwrite the existing guild row"
+        );
     }
 
     #[tokio::test]
@@ -741,8 +880,14 @@ mod tests {
         let db = fresh_db().await;
         save_panel(&db, 1, 100, 200).await.expect("save");
 
-        assert!(remove_panel(&db, 1).await.expect("remove"), "record existed");
-        assert!(!remove_panel(&db, 1).await.expect("remove again"), "already gone");
+        assert!(
+            remove_panel(&db, 1).await.expect("remove"),
+            "record existed"
+        );
+        assert!(
+            !remove_panel(&db, 1).await.expect("remove again"),
+            "already gone"
+        );
         assert!(get_panel(&db, 1).await.expect("get").is_none());
     }
 
@@ -757,6 +902,15 @@ mod tests {
         assert_eq!(ids, vec![3, 7]);
     }
 
+    #[tokio::test]
+    async fn save_panel_kind_persists_role_board_and_replaces_kind() {
+        let db = fresh_db().await;
+        save_panel_kind(&db, 1, 100, 200, "roles").await.unwrap();
+        assert_eq!(get_panel(&db, 1).await.unwrap().unwrap().kind, "roles");
+        save_panel(&db, 1, 101, 201).await.unwrap();
+        assert_eq!(get_panel(&db, 1).await.unwrap().unwrap().kind, "users");
+    }
+
     async fn insert_stale_panel(db: &DatabaseConnection, guild_id: i64) {
         insert_guild(db, guild_id).await;
         let past = now() - chrono::Duration::days(30);
@@ -764,6 +918,7 @@ mod tests {
             guild_id: Set(guild_id),
             channel_id: Set(100),
             message_id: Set(200),
+            kind: Set("users".to_owned()),
             created_at: Set(past),
             updated_at: Set(past),
         }
@@ -776,11 +931,22 @@ mod tests {
     async fn touch_panel_bumps_updated_at_and_ignores_missing_rows() {
         let db = fresh_db().await;
         insert_stale_panel(&db, 1).await;
-        let before = get_panel(&db, 1).await.expect("get").expect("row").updated_at;
+        let before = get_panel(&db, 1)
+            .await
+            .expect("get")
+            .expect("row")
+            .updated_at;
 
         touch_panel(&db, 1).await.expect("touch");
-        let after = get_panel(&db, 1).await.expect("get").expect("row").updated_at;
-        assert!(after > before, "updated_at must record the successful render");
+        let after = get_panel(&db, 1)
+            .await
+            .expect("get")
+            .expect("row")
+            .updated_at;
+        assert!(
+            after > before,
+            "updated_at must record the successful render"
+        );
 
         // A guild without a panel is a no-op, not an error.
         touch_panel(&db, 999).await.expect("touch missing row");
@@ -795,7 +961,9 @@ mod tests {
 
         // A stale message id (the record was replaced) must not delete.
         assert!(
-            !remove_panel_if_message(&db, 1, 999).await.expect("mismatch"),
+            !remove_panel_if_message(&db, 1, 999)
+                .await
+                .expect("mismatch"),
             "mismatched message_id must leave the record alone"
         );
         assert!(get_panel(&db, 1).await.expect("get").is_some());
@@ -816,7 +984,11 @@ mod tests {
 
         let fate = settle_refresh(&db, &panel, Ok(())).await.expect("settle");
         assert_eq!(fate, PanelFate::Updated);
-        let after = get_panel(&db, 1).await.expect("get").expect("row").updated_at;
+        let after = get_panel(&db, 1)
+            .await
+            .expect("get")
+            .expect("row")
+            .updated_at;
         assert!(after > before);
     }
 
@@ -870,7 +1042,10 @@ mod tests {
             .expect("settle");
         assert_eq!(fate, PanelFate::KeptAfterError);
         let row = get_panel(&db, 1).await.expect("get").expect("row");
-        assert_eq!(row.updated_at, before, "no touch on failure — retried next time");
+        assert_eq!(
+            row.updated_at, before,
+            "no touch on failure — retried next time"
+        );
     }
 
     // --- sweep slot (sweeps must not block the signal loop) ---
@@ -889,7 +1064,10 @@ mod tests {
         assert!(slot.busy(), "sweep is in flight");
 
         // A tick landing mid-sweep must be skipped, not queued.
-        assert!(!slot.try_start(async {}), "overlapping sweep must be refused");
+        assert!(
+            !slot.try_start(async {}),
+            "overlapping sweep must be refused"
+        );
 
         // Once the sweep finishes, the next tick starts a new one.
         release_tx.send(()).expect("release the sweep");
@@ -897,7 +1075,10 @@ mod tests {
         while slot.busy() {
             tokio::task::yield_now().await;
         }
-        assert!(slot.try_start(async {}), "slot is reusable after completion");
+        assert!(
+            slot.try_start(async {}),
+            "slot is reusable after completion"
+        );
         slot.shutdown().await;
     }
 
@@ -919,7 +1100,21 @@ mod tests {
     async fn notify_delivers_guild_ids_and_survives_a_closed_channel() {
         let (signal, mut rx) = signal_channel();
         signal.notify(42);
-        assert_eq!(rx.recv().await, Some(42));
+        assert_eq!(
+            rx.recv().await,
+            Some(RefreshRequest {
+                guild_id: 42,
+                target: BoardTarget::Users
+            })
+        );
+        signal.notify_roles(42);
+        assert_eq!(
+            rx.recv().await,
+            Some(RefreshRequest {
+                guild_id: 42,
+                target: BoardTarget::Roles
+            })
+        );
 
         drop(rx);
         signal.notify(43); // must not panic — only logs

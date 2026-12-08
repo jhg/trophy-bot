@@ -190,6 +190,7 @@ pub async fn award(
         ctx.author().id.get() as i64,
     )
     .await?;
+    ctx.data().panel_signal.notify_roles(guild_id.get() as i64);
 
     let description = i18n::t_args(
         &locale,

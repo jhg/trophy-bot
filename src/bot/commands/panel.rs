@@ -22,14 +22,32 @@
 //! not the invoker's: the background updater has no interaction locale, and
 //! the message must not flip language between refreshes. Confirmations use
 //! the invoker's locale as usual. Rendering shares `crate::bot::render`
-//! with `/leaderboard` (page 1, no footer — legacy panels had no footer).
+//! with `/leaderboard` or `/leaderboard kind:roles` (page 1, no footer —
+//! legacy panels had no footer).
 //!
 //! Refreshes are event-driven via `crate::bot::panel_updater` (F29/F32).
 
 use poise::serenity_prelude as serenity;
 
-use crate::bot::{panel_updater, render, util, Context, Error};
+use crate::bot::{Context, Error, panel_updater, render, util};
 use crate::i18n;
+
+#[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
+enum PanelKind {
+    #[name = "Users"]
+    Users,
+    #[name = "Roles"]
+    Roles,
+}
+
+impl PanelKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Users => "users",
+            Self::Roles => "roles",
+        }
+    }
+}
 
 /// Create a leaderboard panel. You can only have one panel at a time.
 #[poise::command(
@@ -47,7 +65,10 @@ pub async fn panel(_ctx: Context<'_>) -> Result<(), Error> {
 
 /// Create the panel for the leaderboard.
 #[poise::command(slash_command, guild_only)]
-async fn create(ctx: Context<'_>) -> Result<(), Error> {
+async fn create(
+    ctx: Context<'_>,
+    #[description = "Which leaderboard to show. Defaults to users"] kind: Option<PanelKind>,
+) -> Result<(), Error> {
     let locale = util::locale(&ctx);
     let guild_id = util::require_guild_id(&ctx)?;
     let db = &ctx.data().db;
@@ -57,27 +78,54 @@ async fn create(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
 
     let panel_locale = i18n::resolve(None);
+    let kind = kind.unwrap_or(PanelKind::Users);
     let guild_name = ctx
         .guild()
         .map(|guild| guild.name.to_string())
         .unwrap_or_else(|| i18n::t(&panel_locale, "leaderboard-guild-fallback"));
-    let embed = render::render_leaderboard(
-        db,
-        ctx.serenity_context(),
-        guild_id,
-        &guild_name,
-        1,
-        &panel_locale,
-        false,
-    )
-    .await?;
+    let embed = match kind {
+        PanelKind::Users => {
+            render::render_leaderboard(
+                db,
+                ctx.serenity_context(),
+                guild_id,
+                &guild_name,
+                1,
+                &panel_locale,
+                false,
+            )
+            .await?
+        }
+        PanelKind::Roles => {
+            let names = ctx.guild().map(|guild| {
+                guild
+                    .roles
+                    .iter()
+                    .map(|(id, role)| (id.get() as i64, role.name.clone()))
+                    .collect()
+            });
+            render::render_role_leaderboard(
+                db,
+                guild_id.get() as i64,
+                names.as_ref(),
+                &guild_name,
+                1,
+                &panel_locale,
+                false,
+            )
+            .await?
+        }
+    };
 
     // F31: send first; the record exists only for a message that exists.
     // The new message is sent BEFORE the old panel is touched, so a failed
     // render/send leaves any existing panel fully intact (message + record).
     let message = match ctx
         .channel_id()
-        .send_message(ctx.serenity_context(), serenity::CreateMessage::new().embed(embed))
+        .send_message(
+            ctx.serenity_context(),
+            serenity::CreateMessage::new().embed(embed),
+        )
         .await
     {
         Ok(message) => message,
@@ -98,11 +146,12 @@ async fn create(ctx: Context<'_>) -> Result<(), Error> {
         panel_updater::delete_panel_message(ctx.serenity_context(), &old).await;
     }
 
-    panel_updater::save_panel(
+    panel_updater::save_panel_kind(
         db,
         guild_id.get() as i64,
         ctx.channel_id().get() as i64,
         message.id.get() as i64,
+        kind.as_str(),
     )
     .await?;
 
@@ -151,6 +200,4 @@ mod tests {
         }
         assert_eq!(command.subcommands.len(), 2);
     }
-
-
 }

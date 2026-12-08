@@ -94,6 +94,9 @@ pub async fn clear(
         };
         let cleared =
             role_awards::clear_role_awards(db, guild_id.get() as i64, role_id).await?;
+        if cleared > 0 {
+            ctx.data().panel_signal.notify_roles(guild_id.get() as i64);
+        }
         let description = i18n::t_args(
             &locale,
             "clear-role-cleared",
