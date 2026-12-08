@@ -255,6 +255,108 @@ pub fn leaderboard_embed(
     embed
 }
 
+pub fn build_role_view(
+    locale: &LanguageIdentifier,
+    board: &[(i64, i64)],
+    role_names: Option<&HashMap<i64, String>>,
+    requested_page: i64,
+) -> BoardView {
+    let total_score: i64 = board.iter().map(|(_, score)| score).sum();
+    let (page_slice, page, last) = util::paginate(board, PER_PAGE, requested_page);
+    let start = (page - 1) * PER_PAGE;
+
+    let rows = page_slice
+        .iter()
+        .enumerate()
+        .map(|(offset, (role_id, score))| {
+            let rank = start + offset + 1;
+            let name = match role_names {
+                Some(names) => match names.get(role_id) {
+                    Some(name) => name.clone(),
+                    None => i18n::t_args(
+                        locale,
+                        "common-role-deleted",
+                        &[("id", (*role_id).into())],
+                    ),
+                },
+                None => format!("<@&{role_id}>"),
+            };
+            i18n::t_args(
+                locale,
+                "leaderboard-row",
+                &[
+                    ("medal", medal(rank).into()),
+                    ("rank", (rank as i64).into()),
+                    ("name", name.into()),
+                    ("score", (*score).into()),
+                ],
+            )
+        })
+        .collect();
+
+    BoardView {
+        total_score,
+        rows,
+        page,
+        last,
+    }
+}
+
+pub fn role_leaderboard_embed(
+    locale: &LanguageIdentifier,
+    guild_name: &str,
+    view: &BoardView,
+    with_footer: bool,
+) -> serenity::CreateEmbed {
+    let rows = if view.rows.is_empty() {
+        i18n::t(locale, "leaderboard-role-empty")
+    } else {
+        view.rows.join("\n")
+    };
+
+    let mut embed = serenity::CreateEmbed::new()
+        .title(i18n::t_args(
+            locale,
+            "leaderboard-role-title",
+            &[("guild", guild_name.to_string().into())],
+        ))
+        .description(i18n::t_args(
+            locale,
+            "leaderboard-role-description",
+            &[
+                ("total", view.total_score.into()),
+                ("rows", rows.into()),
+            ],
+        ))
+        .colour(util::COLOR_MAIN);
+
+    if with_footer {
+        embed = embed.footer(serenity::CreateEmbedFooter::new(i18n::t_args(
+            locale,
+            "leaderboard-footer",
+            &[
+                ("page", (view.page as i64).into()),
+                ("last", (view.last as i64).into()),
+            ],
+        )));
+    }
+    embed
+}
+
+pub async fn render_role_leaderboard(
+    db: &impl ConnectionTrait,
+    guild_id: i64,
+    role_names: Option<&HashMap<i64, String>>,
+    guild_name: &str,
+    requested_page: i64,
+    locale: &LanguageIdentifier,
+    with_footer: bool,
+) -> Result<serenity::CreateEmbed, crate::bot::Error> {
+    let board = queries::role_leaderboard(db, guild_id).await?;
+    let view = build_role_view(locale, &board, role_names, requested_page);
+    Ok(role_leaderboard_embed(locale, guild_name, &view, with_footer))
+}
+
 /// True when the error means "this user is not a member of the guild".
 fn is_unknown_member(error: &serenity::Error) -> bool {
     match error {
@@ -841,6 +943,63 @@ mod tests {
             ],
         );
         assert!(row.contains("🥇") && row.contains("<@42>") && row.contains("10"), "got: {row}");
+    }
+
+    #[test]
+    fn role_view_uses_cached_names_and_marks_only_missing_roles() {
+        let names = HashMap::from([(10, "Mods".to_string())]);
+        let board = vec![(10, 20), (20, 10), (30, 0)];
+
+        let view = build_role_view(&locale(), &board, Some(&names), 1);
+        assert_eq!(view.total_score, 30);
+        assert!(view.rows[0].contains("Mods"), "got: {}", view.rows[0]);
+        let deleted = i18n::t_args(
+            &locale(),
+            "common-role-deleted",
+            &[("id", 20.into())],
+        );
+        assert!(view.rows[1].contains(&deleted), "got: {}", view.rows[1]);
+        let deleted = i18n::t_args(
+            &locale(),
+            "common-role-deleted",
+            &[("id", 30.into())],
+        );
+        assert!(view.rows[2].contains(&deleted), "got: {}", view.rows[2]);
+
+        let view = build_role_view(&locale(), &board, None, 1);
+        assert!(view.rows.iter().all(|row| row.contains("<@&")), "{view:?}");
+    }
+
+    #[test]
+    fn role_view_paginates_and_totals_all_roles() {
+        let board: Vec<(i64, i64)> = (1..=12).rev().map(|id| (id, id)).collect();
+        let names = HashMap::from_iter(
+            (1..=12).map(|id| (id, format!("Role {id}"))),
+        );
+
+        let view = build_role_view(&locale(), &board, Some(&names), 2);
+        assert_eq!(view.rows.len(), 2);
+        assert_eq!(view.total_score, 78);
+        assert_eq!((view.page, view.last), (2, 2));
+        assert!(view.rows[0].contains("Role 2"), "got: {}", view.rows[0]);
+        assert!(view.rows[1].contains("Role 1"), "got: {}", view.rows[1]);
+    }
+
+    #[test]
+    fn role_leaderboard_keeps_maximum_role_names_within_embed_description_limit() {
+        let board: Vec<(i64, i64)> = (1..=10)
+            .map(|role_id| (role_id, 900_000_000_000_000_000))
+            .collect();
+        let names = HashMap::from_iter((1..=10).map(|role_id| (role_id, "R".repeat(100))));
+        let view = build_role_view(&locale(), &board, Some(&names), 1);
+
+        let embed = role_leaderboard_embed(&locale(), "Example", &view, true);
+        let json = embed_json(&embed);
+        let description = json["description"].as_str().expect("description");
+
+        assert!(description.contains(&"R".repeat(100)));
+        assert!(description.encode_utf16().count() <= 4096);
+        assert!(json["fields"].as_array().is_none_or(Vec::is_empty));
     }
 
     // --- integration: DB query → view (sqlite::memory:) ---

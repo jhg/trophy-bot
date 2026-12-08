@@ -1,5 +1,11 @@
 # Role-triggered trophies
 
+This page covers automatic trophies awarded to users who gain a role. It is
+unrelated to `/award role`, `/revoke role`, `/clear role`, and
+`/leaderboard kind:roles`, where a role itself is the trophy recipient.
+Role recipients are stored in `role_trophies`; role-trigger rules use
+`role_trophy_rules` and `role_trophy_observations`.
+
 `/role-trophies add role trophy [mode]`, `list [page]`, and `remove role trophy`
 require Manage Server. Up to 200 rules can be configured per server. A role used
 as a score reward in `/rewards` cannot be used as a trigger.

@@ -201,10 +201,11 @@ pub(crate) fn delete_press_outcome(
 /// filenames its trophies referenced (for filesystem cleanup by the caller).
 ///
 /// A single `DELETE FROM guilds` suffices: every child table (trophies →
-/// user_trophies, guild_settings, role_rewards, leaderboard_panels) hangs off
-/// `guilds.id` with `ON DELETE CASCADE` (schema.md). The image filenames must
-/// be collected in the same transaction, BEFORE the cascade wipes the rows.
-/// True delete — no legacy `-1` tombstone (F33).
+/// user_trophies and role_trophies, guild_settings, role_rewards,
+/// leaderboard_panels) hangs off `guilds.id` with `ON DELETE CASCADE`
+/// (schema.md). The image filenames must be collected in the same
+/// transaction, BEFORE the cascade wipes the rows. True delete — no legacy
+/// `-1` tombstone (F33).
 pub(crate) async fn purge_guild_data<C: TransactionTrait>(
     db: &C,
     guild_id: i64,
@@ -688,7 +689,9 @@ mod tests {
 
     use crate::domain::normalize::normalize_name;
     use crate::domain::test_support::{fresh_db, insert_guild, now};
-    use crate::entities::{guild_settings, leaderboard_panels, role_rewards, user_trophies};
+    use crate::entities::{
+        guild_settings, leaderboard_panels, role_rewards, role_trophies, user_trophies,
+    };
 
     // --- custom id round trip ---
 
@@ -902,6 +905,19 @@ mod tests {
         .insert(db)
         .await
         .expect("insert award");
+        role_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(guild_id),
+            role_id: Set(500),
+            trophy_id: Set(trophy.id),
+            awarded_by: Set(None),
+            awarded_at: Set(now()),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(db)
+        .await
+        .expect("insert role award");
         guild_settings::ActiveModel {
             guild_id: Set(guild_id),
             dedication_display: Set(Some(1)),
@@ -957,6 +973,13 @@ mod tests {
         assert!(trophies::Entity::find().all(&db).await.unwrap().is_empty());
         assert!(
             user_trophies::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            role_trophies::Entity::find()
                 .all(&db)
                 .await
                 .unwrap()
@@ -1020,6 +1043,10 @@ mod tests {
         assert_eq!(trophies::Entity::find().all(&db).await.unwrap().len(), 1);
         assert_eq!(
             user_trophies::Entity::find().all(&db).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            role_trophies::Entity::find().all(&db).await.unwrap().len(),
             1
         );
         assert_eq!(

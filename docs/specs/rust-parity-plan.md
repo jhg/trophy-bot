@@ -9,6 +9,14 @@ code and its tests; the Node specs remain historical evidence.
 
 - `/holders trophy [page]` is new: it lists distinct users holding a trophy,
   with copy counts, including users who left. It uses 10 users per page.
+- `/award`, `/revoke`, and `/clear` accept either a user or a role (exactly
+  one). `/award role` inserts one row per copy in `role_trophies`;
+  `/revoke role` removes the newest copies; `/clear role` removes all role
+  awards. Role awards never change user scores, score rewards, or
+  trophy-to-role grants. `@everyone` is rejected.
+- `/leaderboard kind:roles` ranks roles by `SUM(trophy.value)`, includes
+  zero totals, and shows deleted roles as deleted. It needs no member lookups
+  and ignores `hide_quit_users` and `leaderboard_format`.
 - `/trophies` and `/holders` use public previous/next buttons when needed.
 - `/show` has a public button that opens a separate, paginated `/holders` list
   in the original message's locale; the trophy card stays visible.

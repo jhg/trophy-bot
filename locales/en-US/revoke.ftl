@@ -9,3 +9,8 @@ revoke-revoked = { $count ->
     [one] Successfully revoked **{ $count }** trophy of { $emoji } **{ $name }** from { $user }!
    *[other] Successfully revoked **{ $count }** trophies of { $emoji } **{ $name }** from { $user }!
 }
+revoke-role-none = { $role } does not have the trophy { $emoji } **{ $name }**, so there is nothing to revoke.
+revoke-role-revoked = { $count ->
+    [one] Successfully revoked **{ $count }** trophy of { $emoji } **{ $name }** from { $role }!
+   *[other] Successfully revoked **{ $count }** trophies of { $emoji } **{ $name }** from { $role }!
+}

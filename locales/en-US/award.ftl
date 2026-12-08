@@ -6,3 +6,7 @@ award-awarded = { $count ->
     [one] Successfully awarded **{ $count }** trophy of { $emoji } **{ $name }** to { $user }!
    *[other] Successfully awarded **{ $count }** trophies of { $emoji } **{ $name }** to { $user }!
 }
+award-role-awarded = { $count ->
+    [one] Successfully awarded **{ $count }** trophy of { $emoji } **{ $name }** to { $role }!
+   *[other] Successfully awarded **{ $count }** trophies of { $emoji } **{ $name }** to { $role }!
+}

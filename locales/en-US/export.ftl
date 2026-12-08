@@ -8,6 +8,9 @@ export-description = Attached is a JSON export of this server's { $bot_name } Bo
 }, { $awards ->
     [one] { $awards } award
    *[other] { $awards } awards
+}, { $role_awards ->
+    [one] { $role_awards } role award
+   *[other] { $role_awards } role awards
 } and { $rewards ->
     [one] { $rewards } role reward
    *[other] { $rewards } role rewards

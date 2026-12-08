@@ -110,6 +110,7 @@ mod tests {
                     ("version", "2.1.0".into()),
                     ("trophies", 1.into()),
                     ("awards", 1.into()),
+                    ("role_awards", 1.into()),
                     ("rewards", 1.into()),
                 ],
             );

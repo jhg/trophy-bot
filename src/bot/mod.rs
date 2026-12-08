@@ -6,6 +6,7 @@ pub mod profile_activity;
 pub mod render;
 pub mod resolver;
 pub mod reward_apply;
+pub mod role_awards;
 pub mod role_trophies;
 pub mod trophy_roles;
 pub mod util;

@@ -11,6 +11,7 @@ pub mod guild_settings;
 pub mod guilds;
 pub mod leaderboard_panels;
 pub mod role_rewards;
+pub mod role_trophies;
 pub mod role_trophy_observations;
 pub mod role_trophy_rules;
 pub mod trophies;

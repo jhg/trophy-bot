@@ -152,6 +152,48 @@ mod tests {
     }
 
     #[test]
+    fn award_revoke_and_clear_accept_user_or_role_targets() {
+        let payload = poise::builtins::create_application_commands(&all());
+        let commands = serde_json::to_value(payload).expect("serialize Discord commands");
+        let options = |name: &str| {
+            commands
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|command| command["name"] == name)
+                .expect("command in payload")["options"]
+                .as_array()
+                .expect("command options")
+                .clone()
+        };
+
+        let award = options("award");
+        assert_eq!(award[1]["name"], "user");
+        assert_eq!(award[1]["required"], false);
+        assert_eq!(award[2]["name"], "role");
+        assert_eq!(award[2]["type"], 8);
+
+        let revoke = options("revoke");
+        assert_eq!(revoke[1]["name"], "user");
+        assert_eq!(revoke[1]["required"], false);
+        assert_eq!(revoke[2]["name"], "role");
+        assert_eq!(revoke[2]["autocomplete"], true);
+
+        let clear = options("clear");
+        assert_eq!(clear[0]["name"], "user");
+        assert_eq!(clear[0]["required"], false);
+        assert_eq!(clear[1]["name"], "role");
+        assert_eq!(clear[1]["autocomplete"], true);
+
+        let leaderboard = options("leaderboard");
+        assert_eq!(leaderboard[0]["name"], "page");
+        assert_eq!(leaderboard[1]["name"], "kind");
+        let choices = leaderboard[1]["choices"].as_array().expect("kind choices");
+        assert_eq!(choices[0]["name"], "Users");
+        assert_eq!(choices[1]["name"], "Roles");
+    }
+
+    #[test]
     fn management_commands_require_manage_guild() {
         let commands = all();
         for name in [

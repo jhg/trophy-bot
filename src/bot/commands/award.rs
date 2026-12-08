@@ -21,7 +21,7 @@ use poise::serenity_prelude as serenity;
 use sea_orm::{ConnectionTrait, EntityTrait, Set, TransactionSession, TransactionTrait};
 use uuid::Uuid;
 
-use crate::bot::{reward_apply, resolver, util, Context, Error};
+use crate::bot::{reward_apply, resolver, role_awards, util, Context, Error};
 use crate::entities::user_trophies;
 use crate::i18n;
 
@@ -68,14 +68,15 @@ pub(crate) async fn insert_awards<C: TransactionTrait + ConnectionTrait>(
     Ok(())
 }
 
-/// Award a trophy for an user.
+/// Award a trophy to a user or a role.
 #[poise::command(slash_command, guild_only, default_member_permissions = "MANAGE_GUILD", required_permissions = "MANAGE_GUILD")]
 pub async fn award(
     ctx: Context<'_>,
     #[description = "Name of the trophy to award"]
     #[autocomplete = "resolver::autocomplete_trophy"]
     trophy: String,
-    #[description = "User to award the trophy to"] user: serenity::User,
+    #[description = "User to award the trophy to"] user: Option<serenity::User>,
+    #[description = "Role to award the trophy to"] role: Option<serenity::Role>,
     #[description = "Number of trophies to award, defaults to 1"]
     #[min = 1]
     #[max = 50]
@@ -101,6 +102,29 @@ pub async fn award(
         .await;
     }
 
+    let (user, role) = match (user, role) {
+        (Some(user), None) => (Some(user), None),
+        (None, Some(role)) if !role_awards::is_everyone(guild_id.get() as i64, role.id.get() as i64) => {
+            (None, Some(role))
+        }
+        (None, Some(_)) => {
+            return util::reply_error(
+                ctx,
+                i18n::t(&locale, "common-error-everyone"),
+                true,
+            )
+            .await;
+        }
+        _ => {
+            return util::reply_error(
+                ctx,
+                i18n::t(&locale, "common-error-target-exclusive"),
+                true,
+            )
+            .await;
+        }
+    };
+
     let Some(model) = resolver::resolve_trophy_or_reply(
         ctx,
         guild_id.get() as i64,
@@ -112,47 +136,75 @@ pub async fn award(
         return Ok(());
     };
 
-    insert_awards(
+    if let Some(user) = user {
+        insert_awards(
+            db,
+            guild_id.get() as i64,
+            user.id.get() as i64,
+            model.id,
+            count as u32,
+            ctx.author().id.get() as i64,
+        )
+        .await?;
+
+        // F29: the score board changed — request a debounced panel refresh.
+        ctx.data().panel_signal.notify(guild_id.get() as i64);
+
+        // Reply first (the awards are committed), then apply reward roles: the
+        // Discord-side work (member fetch + role calls) can be slow and must
+        // never push the interaction past its acknowledgement deadline.
+        let description = i18n::t_args(
+            &locale,
+            "award-awarded",
+            &[
+                ("count", count.into()),
+                ("emoji", model.emoji.clone().into()),
+                ("name", model.name.clone().into()),
+                ("user", format!("<@{}>", user.id.get()).into()),
+            ],
+        );
+        let embed = serenity::CreateEmbed::new()
+            .colour(util::COLOR_SUCCESS)
+            .description(description);
+        util::reply_embed(ctx, embed, false).await?;
+
+        // §2: awaited, idempotent, errors logged — an engine failure after the
+        // committed award must not turn the already-sent success into an error.
+        if let Err(err) = reward_apply::apply_rewards(&ctx, guild_id, user.id).await {
+            log::error!(
+                "reward application failed after /award (guild={}, user={}): {err:#}",
+                guild_id.get(),
+                user.id.get()
+            );
+        }
+        return Ok(());
+    }
+
+    let role = role.expect("target validation guarantees a role");
+    role_awards::insert_role_awards(
         db,
         guild_id.get() as i64,
-        user.id.get() as i64,
+        role.id.get() as i64,
         model.id,
         count as u32,
         ctx.author().id.get() as i64,
     )
     .await?;
 
-    // F29: the score board changed — request a debounced panel refresh.
-    ctx.data().panel_signal.notify(guild_id.get() as i64);
-
-    // Reply first (the awards are committed), then apply reward roles: the
-    // Discord-side work (member fetch + role calls) can be slow and must
-    // never push the interaction past its acknowledgement deadline.
     let description = i18n::t_args(
         &locale,
-        "award-awarded",
+        "award-role-awarded",
         &[
             ("count", count.into()),
             ("emoji", model.emoji.clone().into()),
             ("name", model.name.clone().into()),
-            ("user", format!("<@{}>", user.id.get()).into()),
+            ("role", format!("<@&{}>", role.id.get()).into()),
         ],
     );
     let embed = serenity::CreateEmbed::new()
         .colour(util::COLOR_SUCCESS)
         .description(description);
-    util::reply_embed(ctx, embed, false).await?;
-
-    // §2: awaited, idempotent, errors logged — an engine failure after the
-    // committed award must not turn the already-sent success into an error.
-    if let Err(err) = reward_apply::apply_rewards(&ctx, guild_id, user.id).await {
-        log::error!(
-            "reward application failed after /award (guild={}, user={}): {err:#}",
-            guild_id.get(),
-            user.id.get()
-        );
-    }
-    Ok(())
+    util::reply_embed(ctx, embed, false).await
 }
 
 #[cfg(test)]

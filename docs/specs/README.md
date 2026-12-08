@@ -11,7 +11,9 @@ The Rust bot registers these 27 top-level slash commands:
 
 `/holders`, `/role-trophies`, and `/trophy-roles` are new in Rust. `/imsafe` and `/permissions` remain as compatibility
 notices; the old custom permission system is retired. Node's `/language` and
-`/trophystats` were never functional and are absent.
+`/trophystats` were never functional and are absent. `/award`, `/revoke`, and
+`/clear` also accept roles, and `/leaderboard` can rank roles; these role
+recipients are new in Rust.
 
 The role automation commands are described in [Role-triggered trophies](role-trophies.md).
 

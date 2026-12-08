@@ -17,13 +17,15 @@ use uuid::Uuid;
 
 use crate::bot::{Context, Error, util};
 use crate::domain::settings::{self, EffectiveSettings};
-use crate::entities::{guilds, leaderboard_panels, role_rewards, trophies, user_trophies};
+use crate::entities::{
+    guilds, leaderboard_panels, role_rewards, role_trophies, trophies, user_trophies,
+};
 use crate::i18n;
 
 /// Discriminator so consumers can recognize the file.
 pub const EXPORT_FORMAT: &str = "trophy-bot-guild-export";
 /// Bump when the export shape changes incompatibly.
-pub const EXPORT_VERSION: u32 = 1;
+pub const EXPORT_VERSION: u32 = 2;
 
 /// Export the bot's data
 #[poise::command(slash_command, guild_only, default_member_permissions = "ADMINISTRATOR", required_permissions = "ADMINISTRATOR")]
@@ -46,6 +48,7 @@ pub async fn export(ctx: Context<'_>) -> Result<(), Error> {
             &[
                 ("trophies", export.trophies.len().into()),
                 ("awards", export.awards.len().into()),
+                ("role_awards", export.role_awards.len().into()),
                 ("rewards", export.rewards.len().into()),
             ],
         ))
@@ -75,6 +78,7 @@ pub struct GuildExport {
     pub settings: EffectiveSettings,
     pub trophies: Vec<TrophyExport>,
     pub awards: Vec<AwardExport>,
+    pub role_awards: Vec<RoleAwardExport>,
     pub rewards: Vec<RewardExport>,
     pub panel: Option<PanelExport>,
 }
@@ -148,6 +152,29 @@ impl From<user_trophies::Model> for AwardExport {
 }
 
 #[derive(Debug, Serialize)]
+pub struct RoleAwardExport {
+    pub id: Uuid,
+    pub role_id: String,
+    /// References `trophies[].id` in this same document.
+    pub trophy_id: Uuid,
+    pub awarded_by: Option<String>,
+    /// UTC.
+    pub awarded_at: NaiveDateTime,
+}
+
+impl From<role_trophies::Model> for RoleAwardExport {
+    fn from(a: role_trophies::Model) -> Self {
+        Self {
+            id: a.id,
+            role_id: a.role_id.to_string(),
+            trophy_id: a.trophy_id,
+            awarded_by: a.awarded_by.map(|id| id.to_string()),
+            awarded_at: a.awarded_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct RewardExport {
     pub role_id: String,
     pub requirement: i32,
@@ -200,6 +227,11 @@ pub async fn build_export(
         .order_by_asc(user_trophies::Column::Id)
         .all(db)
         .await?;
+    let role_award_rows = role_trophies::Entity::find()
+        .filter(role_trophies::Column::GuildId.eq(guild_id))
+        .order_by_asc(role_trophies::Column::Id)
+        .all(db)
+        .await?;
     let reward_rows = role_rewards::Entity::find()
         .filter(role_rewards::Column::GuildId.eq(guild_id))
         .order_by_asc(role_rewards::Column::Requirement)
@@ -219,6 +251,7 @@ pub async fn build_export(
         settings: effective,
         trophies: trophy_rows.into_iter().map(Into::into).collect(),
         awards: award_rows.into_iter().map(Into::into).collect(),
+        role_awards: role_award_rows.into_iter().map(Into::into).collect(),
         rewards: reward_rows.into_iter().map(Into::into).collect(),
         panel: panel_row.map(Into::into),
     })
@@ -280,6 +313,22 @@ mod tests {
         .expect("insert award");
     }
 
+    async fn insert_role_award(db: &DatabaseConnection, guild_id: i64, role_id: i64, trophy_id: Uuid) {
+        role_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(guild_id),
+            role_id: Set(role_id),
+            trophy_id: Set(trophy_id),
+            awarded_by: Set(None),
+            awarded_at: Set(ts(1_600_000_100)),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(db)
+        .await
+        .expect("insert role award");
+    }
+
     // ---- registration -----------------------------------------------------
 
     #[test]
@@ -310,6 +359,7 @@ mod tests {
         assert!(!export.guild.is_safe);
         assert!(export.trophies.is_empty());
         assert!(export.awards.is_empty());
+        assert!(export.role_awards.is_empty());
         assert!(export.rewards.is_empty());
         assert!(export.panel.is_none());
         // Effective settings fall back to the documented defaults.
@@ -354,6 +404,9 @@ mod tests {
         insert_award(&db, 1, 42, gold).await; // duplicates are real data
         insert_award(&db, 1, 43, bronze).await;
         insert_award(&db, 2, 42, foreign).await; // other guild — excluded
+        insert_role_award(&db, 1, 555, gold).await;
+        insert_role_award(&db, 1, 555, gold).await;
+        insert_role_award(&db, 2, 555, foreign).await; // other guild — excluded
 
         role_rewards::ActiveModel {
             id: Set(Uuid::now_v7()),
@@ -418,6 +471,13 @@ mod tests {
             );
         }
 
+        assert_eq!(export.role_awards.len(), 2);
+        assert!(export.role_awards.iter().all(|a| a.role_id == "555"));
+        assert!(export
+            .role_awards
+            .iter()
+            .all(|a| export.trophies.iter().any(|t| t.id == a.trophy_id)));
+
         // Rewards ordered by requirement ascending.
         assert_eq!(
             export
@@ -438,6 +498,7 @@ mod tests {
         insert_guild(&db, 9_007_199_254_740_993).await; // > 2^53
         let trophy = insert_trophy(&db, 9_007_199_254_740_993, "Big", 10).await;
         insert_award(&db, 9_007_199_254_740_993, 9_007_199_254_740_995, trophy).await;
+        insert_role_award(&db, 9_007_199_254_740_993, 9_007_199_254_740_997, trophy).await;
 
         let export = build_export(&db, 9_007_199_254_740_993, ts(1_700_000_000))
             .await
@@ -451,9 +512,14 @@ mod tests {
         // Snowflakes must be JSON strings — never lossy numbers.
         assert_eq!(value["guild"]["id"], "9007199254740993");
         assert_eq!(value["awards"][0]["user_id"], "9007199254740995");
+        assert_eq!(value["role_awards"][0]["role_id"], "9007199254740997");
         assert_eq!(value["trophies"][0]["creator_user_id"], "9007199254740993");
         // UUID link between awards and trophies survives serialization.
         assert_eq!(value["awards"][0]["trophy_id"], value["trophies"][0]["id"]);
+        assert_eq!(
+            value["role_awards"][0]["trophy_id"],
+            value["trophies"][0]["id"]
+        );
         assert_eq!(value["panel"], serde_json::Value::Null);
     }
 }

@@ -24,7 +24,8 @@ use sea_orm::{
 use uuid::Uuid;
 
 use crate::bot::commands::award::{count_in_range, MAX_COUNT, MIN_COUNT};
-use crate::bot::{reward_apply, resolver, util, Context, Error};
+use crate::bot::commands::rewards::parse_role_ref;
+use crate::bot::{reward_apply, role_awards, resolver, util, Context, Error};
 use crate::entities::user_trophies;
 use crate::i18n;
 
@@ -71,14 +72,17 @@ pub(crate) async fn revoke_awards<C: TransactionTrait + ConnectionTrait>(
     Ok(deleted)
 }
 
-/// Revoke a trophy from an user.
+/// Revoke a trophy from a user or a role.
 #[poise::command(slash_command, guild_only, default_member_permissions = "MANAGE_GUILD", required_permissions = "MANAGE_GUILD")]
 pub async fn revoke(
     ctx: Context<'_>,
     #[description = "Name of the trophy to revoke"]
     #[autocomplete = "resolver::autocomplete_trophy"]
     trophy: String,
-    #[description = "User to revoke the trophy from"] user: serenity::User,
+    #[description = "User to revoke the trophy from"] user: Option<serenity::User>,
+    #[description = "Role to revoke the trophy from"]
+    #[autocomplete = "role_awards::autocomplete_role_award"]
+    role: Option<String>,
     #[description = "Number of trophies to revoke, defaults to 1"]
     #[min = 1]
     #[max = 50]
@@ -103,6 +107,37 @@ pub async fn revoke(
         .await;
     }
 
+    let (user, role_id) = match (user, role) {
+        (Some(user), None) => (Some(user), None),
+        (None, Some(role)) => {
+            let Some(role_id) = parse_role_ref(&role) else {
+                return util::reply_error(
+                    ctx,
+                    i18n::t(&locale, "common-error-invalid-role"),
+                    true,
+                )
+                .await;
+            };
+            if role_awards::is_everyone(guild_id.get() as i64, role_id) {
+                return util::reply_error(
+                    ctx,
+                    i18n::t(&locale, "common-error-everyone"),
+                    true,
+                )
+                .await;
+            }
+            (None, Some(role_id))
+        }
+        _ => {
+            return util::reply_error(
+                ctx,
+                i18n::t(&locale, "common-error-target-exclusive"),
+                true,
+            )
+            .await;
+        }
+    };
+
     let Some(model) = resolver::resolve_trophy_or_reply(
         ctx,
         guild_id.get() as i64,
@@ -112,6 +147,54 @@ pub async fn revoke(
     .await?
     else {
         return Ok(());
+    };
+
+    let Some(user) = user else {
+        let role_id = role_id.expect("target validation guarantees a role");
+        let label = match role_awards::cached_role_name(&ctx, role_id) {
+            Some(name) => role_awards::role_label(&locale, role_id, name.as_deref()),
+            None => format!("<@&{role_id}>"),
+        };
+        let removed = role_awards::revoke_role_awards(
+            db,
+            guild_id.get() as i64,
+            role_id,
+            model.id,
+            count as u64,
+        )
+        .await?;
+
+        if removed == 0 {
+            return util::reply_error(
+                ctx,
+                i18n::t_args(
+                    &locale,
+                    "revoke-role-none",
+                    &[
+                        ("role", label.into()),
+                        ("emoji", model.emoji.clone().into()),
+                        ("name", model.name.clone().into()),
+                    ],
+                ),
+                true,
+            )
+            .await;
+        }
+
+        let description = i18n::t_args(
+            &locale,
+            "revoke-role-revoked",
+            &[
+                ("count", (removed as i64).into()),
+                ("emoji", model.emoji.clone().into()),
+                ("name", model.name.clone().into()),
+                ("role", label.into()),
+            ],
+        );
+        let embed = serenity::CreateEmbed::new()
+            .colour(util::COLOR_SUCCESS)
+            .description(description);
+        return util::reply_embed(ctx, embed, false).await;
     };
 
     let removed = revoke_awards(

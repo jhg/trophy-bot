@@ -8,7 +8,7 @@
 use sea_orm::sea_query::{Alias, Expr, ExprTrait, Order, Query, SelectStatement};
 use sea_orm::{ConnectionTrait, DbErr};
 
-use crate::entities::{trophies, user_trophies};
+use crate::entities::{role_trophies, trophies, user_trophies};
 
 /// `SELECT ... FROM user_trophies INNER JOIN trophies ON trophies.id =
 /// user_trophies.trophy_id WHERE user_trophies.guild_id = ?` — the shared
@@ -23,6 +23,20 @@ fn awards_joined_with_trophies(guild_id: i64) -> SelectStatement {
         )
         .and_where(
             Expr::col((user_trophies::Entity, user_trophies::Column::GuildId)).eq(guild_id),
+        )
+        .to_owned()
+}
+
+fn role_awards_joined_with_trophies(guild_id: i64) -> SelectStatement {
+    Query::select()
+        .from(role_trophies::Entity)
+        .inner_join(
+            trophies::Entity,
+            Expr::col((trophies::Entity, trophies::Column::Id))
+                .equals((role_trophies::Entity, role_trophies::Column::TrophyId)),
+        )
+        .and_where(
+            Expr::col((role_trophies::Entity, role_trophies::Column::GuildId)).eq(guild_id),
         )
         .to_owned()
 }
@@ -84,6 +98,35 @@ pub async fn leaderboard(
         .collect()
 }
 
+pub async fn role_leaderboard(
+    db: &impl ConnectionTrait,
+    guild_id: i64,
+) -> Result<Vec<(i64, i64)>, DbErr> {
+    let total = Alias::new("total");
+    let role_id_col = (role_trophies::Entity, role_trophies::Column::RoleId);
+    let stmt = role_awards_joined_with_trophies(guild_id)
+        .column(role_id_col)
+        .expr_as(
+            Expr::col((trophies::Entity, trophies::Column::Value)).sum(),
+            total.clone(),
+        )
+        .group_by_col(role_id_col)
+        .order_by(total, Order::Desc)
+        .order_by(role_id_col, Order::Asc)
+        .to_owned();
+
+    db.query_all(&stmt)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.try_get_by_index::<i64>(0)?,
+                row.try_get_by_index::<i64>(1)?,
+            ))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,7 +134,8 @@ mod tests {
     use uuid::Uuid;
 
     use crate::domain::test_support::{fresh_db, insert_guild, now};
-    use crate::entities::{trophies, user_trophies};
+    use crate::entities::{role_trophies, trophies, user_trophies};
+
 
     async fn insert_trophy(db: &DatabaseConnection, guild_id: i64, name: &str, value: i32) -> Uuid {
         let id = Uuid::now_v7();
@@ -134,6 +178,22 @@ mod tests {
         .insert(db)
         .await
         .expect("insert award");
+    }
+
+    async fn role_award(db: &DatabaseConnection, guild_id: i64, role_id: i64, trophy_id: Uuid) {
+        role_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(guild_id),
+            role_id: Set(role_id),
+            trophy_id: Set(trophy_id),
+            awarded_by: Set(None),
+            awarded_at: Set(now()),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(db)
+        .await
+        .expect("insert role award");
     }
 
     #[tokio::test]
@@ -226,5 +286,70 @@ mod tests {
 
         let board = leaderboard(&db, 2).await.expect("query leaderboard");
         assert_eq!(board, vec![(99, 7)]);
+    }
+
+    #[tokio::test]
+    async fn role_leaderboard_orders_by_total_descending() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        let small = insert_trophy(&db, 1, "Small role", 5).await;
+        let big = insert_trophy(&db, 1, "Big role", 50).await;
+
+        role_award(&db, 1, 10, small).await;
+        role_award(&db, 1, 20, big).await;
+        role_award(&db, 1, 30, small).await;
+        role_award(&db, 1, 30, small).await;
+
+        let board = role_leaderboard(&db, 1).await.expect("query role leaderboard");
+        assert_eq!(board, vec![(20, 50), (30, 10), (10, 5)]);
+    }
+
+    #[tokio::test]
+    async fn role_leaderboard_includes_zero_totals_and_breaks_ties_by_role_id() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        let zero = insert_trophy(&db, 1, "Participation role", 0).await;
+        let plus = insert_trophy(&db, 1, "Plus role", 5).await;
+        let minus = insert_trophy(&db, 1, "Minus role", -5).await;
+
+        role_award(&db, 1, 10, zero).await;
+        role_award(&db, 1, 20, plus).await;
+        role_award(&db, 1, 20, minus).await;
+        role_award(&db, 1, 30, plus).await;
+
+        let board = role_leaderboard(&db, 1).await.expect("query role leaderboard");
+        assert_eq!(board[0], (30, 5));
+        assert_eq!(&board[1..], &[(10, 0), (20, 0)]);
+    }
+
+    #[tokio::test]
+    async fn role_leaderboard_is_scoped_to_guild_and_ignores_user_awards() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        insert_guild(&db, 2).await;
+        let here = insert_trophy(&db, 1, "Here role", 10).await;
+        let elsewhere = insert_trophy(&db, 2, "Elsewhere role", 100).await;
+
+        award(&db, 1, 42, here).await;
+        role_award(&db, 2, 99, elsewhere).await;
+
+        assert!(role_leaderboard(&db, 1).await.unwrap().is_empty());
+
+        let board = role_leaderboard(&db, 2)
+            .await
+            .expect("query role leaderboard");
+        assert_eq!(board, vec![(99, 100)]);
+    }
+
+    #[tokio::test]
+    async fn role_awards_do_not_change_user_score() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        let trophy = insert_trophy(&db, 1, "Role-only", 25).await;
+
+        role_award(&db, 1, 7, trophy).await;
+
+        assert_eq!(user_score(&db, 1, 7).await.unwrap(), 0);
+        assert!(leaderboard(&db, 1).await.unwrap().is_empty());
     }
 }

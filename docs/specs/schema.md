@@ -1,6 +1,6 @@
 # Database schema
 
-The eleven application tables are defined by SeaORM migrations in `src/migrations/`.
+The twelve application tables are defined by SeaORM migrations in `src/migrations/`.
 Normal startup applies pending migrations before connecting to Discord.
 
 SQLite and PostgreSQL share the data model. UUIDv7 IDs and timestamps are generated
@@ -57,6 +57,27 @@ valid. Indexes: `(guild_id, user_id)`, `(trophy_id)`, and
 `(guild_id, user_id, trophy_id, awarded_at)`.
 
 Score is always `SELECT COALESCE(SUM(t.value),0) FROM user_trophies ut JOIN trophies t ON t.id = ut.trophy_id WHERE ut.guild_id = ? AND ut.user_id = ?`; leaderboard is the same grouped by `user_id` (ADR 0006).
+
+## role_trophies — one row per individual award to a role
+
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| id | UUID | PK | UUIDv7 |
+| guild_id | i64 | NOT NULL, FK guilds ON DELETE CASCADE | denormalized for direct role leaderboard queries |
+| role_id | i64 | NOT NULL | kept even if the Discord role is deleted |
+| trophy_id | UUID | NOT NULL, FK trophies ON DELETE CASCADE | |
+| awarded_by | i64 | NULL | set for manual `/award role` |
+| awarded_at | timestamp | NOT NULL | |
+| created_at / updated_at | timestamp | NOT NULL | |
+
+There is no unique constraint on `(guild_id, role_id, trophy_id)`: duplicate
+awards are valid. Indexes: `(guild_id, role_id)`, `(trophy_id)`, and
+`(guild_id, role_id, trophy_id, awarded_at)`.
+
+Role awards never affect user scores, user leaderboards, score rewards, or
+trophy-to-role grants. The role leaderboard is
+`SELECT COALESCE(SUM(t.value),0) FROM role_trophies rt JOIN trophies t ON t.id = rt.trophy_id WHERE rt.guild_id = ? GROUP BY rt.role_id`,
+including roles whose total is 0. Ties order by ascending `role_id`.
 
 ## guild_settings — one row per guild, typed nullable columns
 

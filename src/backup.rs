@@ -15,18 +15,20 @@ use sha2::{Digest, Sha256};
 
 use crate::bot::images;
 use crate::entities::{
-    bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, role_trophy_observations,
-    role_trophy_rules, trophies, trophy_role_grants, trophy_role_rules, user_trophies,
+    bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, role_trophies,
+    role_trophy_observations, role_trophy_rules, trophies, trophy_role_grants, trophy_role_rules,
+    user_trophies,
 };
 use crate::migrations::Migrator;
 
 const FORMAT: &str = "trophy-bot-backup";
 const FORMAT_VERSION: u32 = 1;
 const PAGE: u64 = 500;
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 12] = [
     "guilds",
     "trophies",
     "user_trophies",
+    "role_trophies",
     "guild_settings",
     "role_rewards",
     "role_trophy_rules",
@@ -56,6 +58,24 @@ const PRE_TROPHY_ROLE_TABLES: [&str; 9] = [
     "leaderboard_panels",
     "bot_stats",
 ];
+const PRE_ROLE_AWARD_TABLES: [&str; 11] = [
+    "guilds",
+    "trophies",
+    "user_trophies",
+    "guild_settings",
+    "role_rewards",
+    "role_trophy_rules",
+    "role_trophy_observations",
+    "trophy_role_rules",
+    "trophy_role_grants",
+    "leaderboard_panels",
+    "bot_stats",
+];
+const SCHEMA_INITIAL: &str = "m20260708_000001_initial_schema";
+const SCHEMA_ROLE_TROPHY: &str = "m20261130_000001_role_trophies";
+const SCHEMA_TROPHY_METADATA: &str = "m20261130_000002_trophy_metadata";
+const SCHEMA_TROPHY_ROLE: &str = "m20261130_000003_trophy_roles";
+const SCHEMA_ROLE_AWARD: &str = "m20261208_000001_award_trophies_to_roles";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ItemMeta {
@@ -222,6 +242,7 @@ pub async fn backup(db: &DatabaseConnection, path: &Path) -> Result<()> {
     measure!(guilds::Entity, "guilds");
     measure!(trophies::Entity, "trophies");
     measure!(user_trophies::Entity, "user_trophies");
+    measure!(role_trophies::Entity, "role_trophies");
     measure!(guild_settings::Entity, "guild_settings");
     measure!(role_rewards::Entity, "role_rewards");
     measure!(role_trophy_rules::Entity, "role_trophy_rules");
@@ -312,6 +333,7 @@ pub async fn backup(db: &DatabaseConnection, path: &Path) -> Result<()> {
         write_table!(guilds::Entity, "guilds");
         write_table!(trophies::Entity, "trophies");
         write_table!(user_trophies::Entity, "user_trophies");
+        write_table!(role_trophies::Entity, "role_trophies");
         write_table!(guild_settings::Entity, "guild_settings");
         write_table!(role_rewards::Entity, "role_rewards");
         write_table!(role_trophy_rules::Entity, "role_trophy_rules");
@@ -427,6 +449,7 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
     let mut trophy_guilds = BTreeMap::new();
     let mut trophy_names = BTreeSet::new();
     let mut award_ids = BTreeSet::new();
+    let mut role_award_ids = BTreeSet::new();
     let mut settings_guilds = BTreeSet::new();
     let mut reward_ids = BTreeSet::new();
     let mut reward_roles = BTreeSet::new();
@@ -467,18 +490,12 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                 "unsupported backup schema version: {}",
                 m.schema_version
             );
-            expected_tables = if migrations
-                .first()
-                .is_some_and(|migration| migration.name() == m.schema_version)
-            {
-                &PRE_ROLE_TROPHY_TABLES
-            } else if migrations
-                .last()
-                .is_some_and(|migration| migration.name() == m.schema_version)
-            {
-                &TABLES
-            } else {
-                &PRE_TROPHY_ROLE_TABLES
+            expected_tables = match m.schema_version.as_str() {
+                SCHEMA_INITIAL => &PRE_ROLE_TROPHY_TABLES,
+                SCHEMA_ROLE_TROPHY | SCHEMA_TROPHY_METADATA => &PRE_TROPHY_ROLE_TABLES,
+                SCHEMA_TROPHY_ROLE => &PRE_ROLE_AWARD_TABLES,
+                SCHEMA_ROLE_AWARD => &TABLES,
+                other => bail!("unsupported backup schema version: {other}"),
             };
             ensure!(
                 m.tables.len() == expected_tables.len()
@@ -542,6 +559,19 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                             "award references missing or cross-guild trophy"
                         );
                         ensure!(award_ids.insert(model.id), "duplicate award id");
+                        Ok(())
+                    })?,
+                    "role_trophies" => table_lines(&mut entry, |row| {
+                        let model: role_trophies::Model = serde_json::from_slice(row)?;
+                        ensure!(
+                            guild_ids.contains(&model.guild_id),
+                            "role award references missing guild"
+                        );
+                        ensure!(
+                            trophy_guilds.get(&model.trophy_id) == Some(&model.guild_id),
+                            "role award references missing or cross-guild trophy"
+                        );
+                        ensure!(role_award_ids.insert(model.id), "duplicate role award id");
                         Ok(())
                     })?,
                     "guild_settings" => table_lines(&mut entry, |row| {
@@ -843,6 +873,7 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
         empty!(guilds::Entity);
         empty!(trophies::Entity);
         empty!(user_trophies::Entity);
+        empty!(role_trophies::Entity);
         empty!(guild_settings::Entity);
         empty!(role_rewards::Entity);
         empty!(role_trophy_rules::Entity);
@@ -855,8 +886,8 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
             write_env(env)?;
         }
     }
-    // The immediately prior schema has the same application tables; the new
-    // migration widens trophy text columns and records award-date provenance.
+    // Older backups restore with their own table set; the table list is
+    // selected from the manifest schema version during preflight.
     if images_dir.exists() && opts.replace {
         fs::remove_dir_all(images_dir)?;
     }
@@ -936,6 +967,9 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
                 ),
                 "user_trophies" => {
                     import_table!(user_trophies::Entity, user_trophies::Model, |m| m)
+                }
+                "role_trophies" => {
+                    import_table!(role_trophies::Entity, role_trophies::Model, |m| m)
                 }
                 "guild_settings" => {
                     import_table!(guild_settings::Entity, guild_settings::Model, |m| m)

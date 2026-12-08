@@ -7,9 +7,9 @@ delete-success = Successfully **deleted** trophy { $emoji } **{ $name }**.
 ## Confirmation step (destructive delete)
 delete-confirm-title = ⚠️ Delete { $emoji } { $name }?
 delete-confirm-description = Deleting this trophy also removes { $awards ->
-        [0] any awards of it (nobody holds it right now)
-        [one] its **1 existing award** from a member's collection
-       *[other] its **{ $awards } existing awards** from members' collections
+        [0] any awards of it (nobody and no role holds it right now)
+        [one] its **1 existing award** from a member or role
+       *[other] its **{ $awards } existing awards** from members and roles
     }. This **cannot be undone**. The buttons expire in { $seconds } seconds.
 delete-button-confirm = Delete it
 delete-button-cancel = Cancel
