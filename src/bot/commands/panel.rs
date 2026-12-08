@@ -63,7 +63,7 @@ pub async fn panel(_ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Create the panel for the leaderboard.
+/// Create an auto-updating leaderboard panel in this channel.
 #[poise::command(slash_command, guild_only)]
 async fn create(
     ctx: Context<'_>,
