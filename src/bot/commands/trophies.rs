@@ -236,8 +236,10 @@ pub(crate) async fn render_user(
     locale: &i18n::LanguageIdentifier,
     page: i64,
 ) -> Result<(serenity::CreateEmbed, Vec<serenity::CreateActionRow>), Error> {
-    let rows = user_trophy_rows(&data.db, guild_id, target_id).await?;
-    let score = queries::user_score(&data.db, guild_id, target_id).await?;
+    let (rows, score) = tokio::try_join!(
+        user_trophy_rows(&data.db, guild_id, target_id),
+        queries::user_score(&data.db, guild_id, target_id),
+    )?;
     let (slice, current, last) = paginate(&rows, PER_PAGE, page);
 
     let body = if slice.is_empty() {
@@ -355,9 +357,10 @@ pub(crate) async fn render_guild(
     locale: &i18n::LanguageIdentifier,
     page: i64,
 ) -> Result<(serenity::CreateEmbed, Vec<serenity::CreateActionRow>), Error> {
-    let all = guild_trophy_rows(&data.db, guild_id).await?;
-    let hide_setting =
-        settings::get_setting(&data.db, guild_id, Setting::HideUnusedTrophies).await?;
+    let (all, hide_setting) = tokio::try_join!(
+        guild_trophy_rows(&data.db, guild_id),
+        settings::get_setting(&data.db, guild_id, Setting::HideUnusedTrophies),
+    )?;
     let show_unused = hide_setting != 0;
 
     let visible: Vec<&GuildTrophyRow> = all.iter().filter(|row| show_unused || row.used).collect();

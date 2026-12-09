@@ -306,7 +306,13 @@ async fn list(
 
     // F24: mark deleted roles. `None` (guild unavailable) marks nothing —
     // better to skip the marker than to flag every reward as deleted.
-    let guild = ctx.partial_guild().await;
+    let (guild, score, rewards) = tokio::join!(
+        ctx.partial_guild(),
+        queries::user_score(db, guild_id, author_id),
+        list_rewards(db, guild_id),
+    );
+    let score = score?;
+    let rewards = rewards?;
     let guild_name = guild
         .as_ref()
         .map(|guild| guild.name.clone())
@@ -315,8 +321,6 @@ async fn list(
         .as_ref()
         .map(|guild| guild.roles.keys().map(|id| id.get() as i64).collect());
 
-    let score = queries::user_score(db, guild_id, author_id).await?;
-    let rewards = list_rewards(db, guild_id).await?;
     let entries: Vec<RewardEntry> = rewards
         .iter()
         .map(|reward| RewardEntry {

@@ -187,7 +187,12 @@ pub async fn show(
     ctx.defer().await?;
 
     // Dedication line: fetch live info only when the display mode needs it.
-    let mode = settings::get_setting(db, guild_id.get() as i64, Setting::DedicationDisplay).await?;
+    let images_dir = images::root();
+    let (mode, image) = tokio::join!(
+        settings::get_setting(db, guild_id.get() as i64, Setting::DedicationDisplay),
+        plan_image(&images_dir, model.image.as_deref()),
+    );
+    let mode = mode?;
     let (live_name, in_server) = match model.dedication_user_id {
         Some(user_id) if mode != 0 => live_member_info(&ctx, guild_id, user_id, mode == 1).await,
         _ => (None, false),
@@ -199,8 +204,6 @@ pub async fn show(
         live_name.as_deref(),
         in_server,
     );
-
-    let image = plan_image(&images::root(), model.image.as_deref()).await;
 
     let mut embed = serenity::CreateEmbed::new()
         .title(format!("{} {}", model.emoji, model.name))

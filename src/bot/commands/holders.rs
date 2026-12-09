@@ -131,8 +131,10 @@ pub(crate) async fn render(
             vec![],
         ));
     };
-    let rows = holder_rows(db, guild_id, trophy_id).await?;
-    let roles = role_holder_rows(db, guild_id, trophy_id).await?;
+    let (rows, roles) = tokio::try_join!(
+        holder_rows(db, guild_id, trophy_id),
+        role_holder_rows(db, guild_id, trophy_id),
+    )?;
     let page_size = commands::trophies::PER_PAGE;
     let last = rows
         .len()
