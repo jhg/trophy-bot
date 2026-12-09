@@ -76,9 +76,12 @@ impl Bot {
             Ok(app) => member_events_available(app.flags),
             Err(err) => {
                 log::warn!(
-                    "Could not check member intent access; role trophy rules are inactive: {err}"
+                    "Could not check member intent access; trying with the intent enabled: {err}"
                 );
-                false
+                // A transient HTTP failure says nothing about the configured
+                // intent. Try it; main.rs falls back only if the Gateway
+                // explicitly rejects it.
+                true
             }
         };
         Self::new_with_members(args, members).await
@@ -491,18 +494,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn member_intent_requires_either_application_access_flag() {
-        use serenity::all::ApplicationFlags;
-        assert!(!member_events_available(None));
-        assert!(!member_events_available(Some(ApplicationFlags::empty())));
-        assert!(member_events_available(Some(
-            ApplicationFlags::GATEWAY_GUILD_MEMBERS
-        )));
-        assert!(member_events_available(Some(
-            ApplicationFlags::GATEWAY_GUILD_MEMBERS_LIMITED
-        )));
-    }
     use crate::domain::test_support::fresh_db;
     use crate::entities::bot_stats;
 
@@ -534,6 +525,19 @@ mod tests {
             bot_permissions.contains("Manage Roles"),
             "got: {bot_permissions}"
         );
+    }
+
+    #[test]
+    fn member_intent_requires_either_application_access_flag() {
+        use serenity::all::ApplicationFlags;
+        assert!(!member_events_available(None));
+        assert!(!member_events_available(Some(ApplicationFlags::empty())));
+        assert!(member_events_available(Some(
+            ApplicationFlags::GATEWAY_GUILD_MEMBERS
+        )));
+        assert!(member_events_available(Some(
+            ApplicationFlags::GATEWAY_GUILD_MEMBERS_LIMITED
+        )));
     }
 
     // -- success-only run counters (post_command hook) -----------------------

@@ -101,14 +101,14 @@ fn record_downloads(
             report.expired_image_urls.push(ExpiredImageUrl {
                 guild_id: trophy.guild_id,
                 legacy_id: trophy.legacy_id.clone(),
-                url: job.url,
-                reason,
+                url: sanitize_url(&job.url),
+                reason: sanitize_urls_in_text(&reason),
             });
         } else {
             report.downloaded_images.push(DownloadedImage {
                 guild_id: trophy.guild_id,
                 legacy_id: trophy.legacy_id.clone(),
-                url: job.url,
+                url: sanitize_url(&job.url),
                 filename: job.filename.clone(),
             });
             trophy.image = Some(job.filename);
@@ -163,13 +163,81 @@ async fn download_all(jobs: &[DownloadJob], opts: &ImportOptions) -> Vec<Option<
             None => break,
             Some(Err(join_err)) => log::warn!("image download task failed: {join_err}"),
             Some(Ok((idx, Err(err)))) => {
-                log::debug!("image URL unavailable ({}): {err:#}", jobs[idx].url);
-                failures[idx] = Some(err.to_string());
+                let safe_url = sanitize_url(&jobs[idx].url);
+                let safe_error = sanitize_urls_in_text(&format!("{err:#}"));
+                log::debug!("image URL unavailable ({safe_url}): {safe_error}");
+                failures[idx] = Some(sanitize_urls_in_text(&err.to_string()));
             }
             Some(Ok((idx, Ok(())))) => failures[idx] = None,
         }
     }
     failures
+}
+
+/// Removes URL credentials and query/fragment data before a URL is written
+/// to a report or log. CDN URLs often carry temporary access tokens in the
+/// query string.
+fn sanitize_url(url: &str) -> String {
+    if let Ok(mut parsed) = reqwest::Url::parse(url) {
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.into();
+    }
+
+    // Keep malformed legacy values useful for diagnosis while still removing
+    // the common secret-bearing URL components.
+    let without_fragment = url.split_once('#').map_or(url, |(head, _)| head);
+    let without_query = without_fragment
+        .split_once('?')
+        .map_or(without_fragment, |(head, _)| head);
+    redact_url_userinfo(without_query)
+}
+
+fn redact_url_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some(at) = authority.rfind('@') else {
+        return url.to_owned();
+    };
+    format!("{scheme}://***@{}", &rest[at + 1..])
+}
+
+/// Redacts URLs embedded in request-error messages as well as standalone
+/// URLs. Error strings from HTTP clients can include the original request URL.
+fn sanitize_urls_in_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut remaining = text;
+    loop {
+        let http = remaining.find("http://");
+        let https = remaining.find("https://");
+        let start = match (http, https) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        let Some(start) = start else {
+            output.push_str(remaining);
+            break;
+        };
+        output.push_str(&remaining[..start]);
+        let url_start = &remaining[start..];
+        let end = url_start
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+            .unwrap_or(url_start.len());
+        let token = &url_start[..end];
+        let trimmed_len = token
+            .trim_end_matches([')', ']', '}', ',', ';', '.', ':'])
+            .len();
+        output.push_str(&sanitize_url(&token[..trimmed_len]));
+        output.push_str(&token[trimmed_len..]);
+        remaining = &url_start[end..];
+    }
+    output
 }
 
 async fn download_one(client: &reqwest::Client, url: &str, dest: &PathBuf) -> anyhow::Result<()> {
@@ -228,7 +296,9 @@ fn url_extension(url: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{DownloadJob, record_downloads, url_extension};
+    use super::{
+        DownloadJob, record_downloads, sanitize_url, sanitize_urls_in_text, url_extension,
+    };
     use crate::import::{ImportReport, LegacyData, prepare};
     use crate::legacy::LegacyBot;
 
@@ -251,7 +321,7 @@ mod tests {
             vec![DownloadJob {
                 guild: 0,
                 trophy: 0,
-                url: "https://cdn.example/pic.gif".into(),
+                url: "https://user:pass@cdn.example/pic.gif?token=secret#fragment".into(),
                 filename: filename.clone(),
             }],
             vec![None],
@@ -262,6 +332,10 @@ mod tests {
         );
         assert_eq!(report.downloaded_images.len(), 1);
         assert_eq!(report.downloaded_images[0].filename, filename);
+        assert_eq!(
+            report.downloaded_images[0].url,
+            "https://cdn.example/pic.gif"
+        );
         assert!(report.expired_image_urls.is_empty());
     }
 
@@ -284,5 +358,24 @@ mod tests {
             url_extension("https://cdn.discordapp.com/a/b/pic.webp#frag"),
             "webp"
         );
+    }
+
+    #[test]
+    fn sanitized_url_keeps_host_and_path_but_drops_secrets() {
+        assert_eq!(
+            sanitize_url("https://user:pass@cdn.example/trophy.png?token=secret#frag"),
+            "https://cdn.example/trophy.png"
+        );
+    }
+
+    #[test]
+    fn sanitized_error_redacts_embedded_url_query() {
+        let error = "request failed for url (https://cdn.example/trophy.png?token=secret): timeout";
+        let sanitized = sanitize_urls_in_text(error);
+        assert_eq!(
+            sanitized,
+            "request failed for url (https://cdn.example/trophy.png): timeout"
+        );
+        assert!(!sanitized.contains("secret"));
     }
 }
