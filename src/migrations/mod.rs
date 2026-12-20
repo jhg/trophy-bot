@@ -6,6 +6,10 @@ use sea_orm_migration::prelude::*;
 
 mod m20260708_000001_initial_schema;
 mod m20261130_000001_role_trophies;
+mod m20261130_000002_trophy_metadata;
+mod m20261130_000003_trophy_roles;
+mod m20261208_000001_award_trophies_to_roles;
+mod m20261208_000002_leaderboard_panel_kind;
 
 pub struct Migrator;
 
@@ -15,6 +19,10 @@ impl MigratorTrait for Migrator {
         vec![
             Box::new(m20260708_000001_initial_schema::Migration),
             Box::new(m20261130_000001_role_trophies::Migration),
+            Box::new(m20261130_000002_trophy_metadata::Migration),
+            Box::new(m20261130_000003_trophy_roles::Migration),
+            Box::new(m20261208_000001_award_trophies_to_roles::Migration),
+            Box::new(m20261208_000002_leaderboard_panel_kind::Migration),
         ]
     }
 }
@@ -170,8 +178,8 @@ mod tests {
 
     use crate::domain::test_support::{fresh_db, now};
     use crate::entities::{
-        bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, trophies,
-        user_trophies,
+        bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, role_trophies,
+        role_trophy_observations, role_trophy_rules, trophies, user_trophies,
     };
     use crate::migrations::{MigrateSubcommands, Migrator, run_schema_command};
 
@@ -185,6 +193,133 @@ mod tests {
         .insert(db)
         .await
         .expect("insert guild")
+    }
+
+    #[tokio::test]
+    async fn upgrade_marks_only_identifiable_old_award_dates_as_known() {
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1).sqlx_logging(false);
+        let db = Database::connect(options).await.unwrap();
+        Migrator::up(&db, Some(2)).await.unwrap();
+        insert_guild(&db, 1).await;
+        let trophy = trophy_active_model(1, "Gold", "gold")
+            .insert(&db)
+            .await
+            .unwrap();
+
+        let insert_old_award = |awarded_by| user_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(1),
+            user_id: Set(2),
+            trophy_id: Set(trophy.id),
+            awarded_by: Set(awarded_by),
+            awarded_at: Set(now()),
+            awarded_at_known: NotSet,
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        };
+        let manual = insert_old_award(Some(3));
+        let unknown = insert_old_award(None);
+        let manual_id = *manual.id.as_ref();
+        let unknown_id = *unknown.id.as_ref();
+        for award in [manual, unknown] {
+            user_trophies::Entity::insert(award)
+                .exec_without_returning(&db)
+                .await
+                .unwrap();
+        }
+
+        Migrator::up(&db, None).await.unwrap();
+        assert!(
+            user_trophies::Entity::find_by_id(manual_id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .awarded_at_known
+        );
+        assert!(
+            !user_trophies::Entity::find_by_id(unknown_id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .awarded_at_known
+        );
+    }
+
+    #[tokio::test]
+    async fn panel_kind_migration_preserves_existing_panels_as_user_boards() {
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1).sqlx_logging(false);
+        let db = Database::connect(options).await.unwrap();
+        Migrator::up(&db, Some(5)).await.unwrap();
+        insert_guild(&db, 1).await;
+        db.execute_unprepared("INSERT INTO leaderboard_panels (guild_id, channel_id, message_id, created_at, updated_at) VALUES (1, 2, 3, '2026-01-01 00:00:00', '2026-01-01 00:00:00')").await.unwrap();
+
+        Migrator::up(&db, Some(1)).await.unwrap();
+        let panel = leaderboard_panels::Entity::find_by_id(1)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (panel.channel_id, panel.message_id, panel.kind.as_str()),
+            (2, 3, "users")
+        );
+        let mut old_backup_row = serde_json::to_value(panel).unwrap();
+        old_backup_row.as_object_mut().unwrap().remove("kind");
+        let restored: leaderboard_panels::Model = serde_json::from_value(old_backup_row).unwrap();
+        assert_eq!(
+            restored.kind, "users",
+            "backup rows predating panel kinds retain their default"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_trophy_role_migration_preserves_old_observations() {
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1).sqlx_logging(false);
+        let db = Database::connect(options).await.unwrap();
+        Migrator::up(&db, Some(2)).await.unwrap();
+        insert_guild(&db, 1).await;
+        let trophy = trophy_active_model(1, "Role grant", "rolegrant")
+            .insert(&db)
+            .await
+            .unwrap();
+        let rule = role_trophy_rules::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(1),
+            role_id: Set(10),
+            trophy_id: Set(trophy.id),
+            repeat: Set(false),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        // Insert using only columns present before migration 000003. The current
+        // entity includes `trophy_grant`, which does not exist in schema v2.
+        let created_at = now();
+        let updated_at = now();
+        db.execute_unprepared(&format!(
+            "INSERT INTO role_trophy_observations (rule_id, user_id, has_role, ever_awarded, created_at, updated_at) SELECT id, 7, 1, 1, '{}', '{}' FROM role_trophy_rules LIMIT 1",
+            created_at, updated_at
+        ))
+        .await
+        .unwrap();
+
+        Migrator::up(&db, None).await.unwrap();
+
+        let observation = role_trophy_observations::Entity::find_by_id((rule.id, 7))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(observation.has_role);
+        assert!(observation.ever_awarded);
+        assert!(!observation.trophy_grant);
     }
 
     fn trophy_active_model(
@@ -251,8 +386,9 @@ mod tests {
             guild_id: Set(guild.id),
             user_id: Set(111_222_333_444_555_666),
             trophy_id: Set(trophy.id),
-            awarded_by: Set(None), // NULL for imported legacy rows
+            awarded_by: Set(None),
             awarded_at: Set(now()),
+            awarded_at_known: Set(true),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
@@ -265,6 +401,19 @@ mod tests {
             .expect("query user trophy")
             .expect("award exists");
         assert_eq!(found.user_id, 111_222_333_444_555_666);
+        assert_eq!(found.trophy_id, trophy.id);
+        assert_eq!(found.awarded_by, None);
+
+        let role_award = role_award_active_model(guild.id, 987_654_321, trophy.id)
+            .insert(&db)
+            .await
+            .expect("insert role trophy");
+        let found = role_trophies::Entity::find_by_id(role_award.id)
+            .one(&db)
+            .await
+            .expect("query role trophy")
+            .expect("role award exists");
+        assert_eq!(found.role_id, 987_654_321);
         assert_eq!(found.trophy_id, trophy.id);
         assert_eq!(found.awarded_by, None);
 
@@ -316,6 +465,7 @@ mod tests {
             guild_id: Set(guild.id),
             channel_id: Set(631_540_341_148_876_802),
             message_id: Set(985_219_082_662_064_178),
+            kind: Set("users".to_owned()),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
@@ -390,6 +540,24 @@ mod tests {
             trophy_id: Set(trophy_id),
             awarded_by: Set(None),
             awarded_at: Set(now()),
+            awarded_at_known: Set(true),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+    }
+
+    fn role_award_active_model(
+        guild_id: i64,
+        role_id: i64,
+        trophy_id: Uuid,
+    ) -> role_trophies::ActiveModel {
+        role_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(guild_id),
+            role_id: Set(role_id),
+            trophy_id: Set(trophy_id),
+            awarded_by: Set(None),
+            awarded_at: Set(now()),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
@@ -423,6 +591,30 @@ mod tests {
             .expect("query awards")
             .len();
         assert_eq!(count, 3, "all duplicate awards must be stored as rows");
+    }
+
+    #[tokio::test]
+    async fn duplicate_role_trophy_awards_are_accepted() {
+        let db = fresh_db().await;
+        let guild = insert_guild(&db, 1).await;
+        let trophy = trophy_active_model(guild.id, "Repeatable role", "repeatablerole")
+            .insert(&db)
+            .await
+            .expect("insert trophy");
+
+        for i in 1..=3 {
+            role_award_active_model(guild.id, 42, trophy.id)
+                .insert(&db)
+                .await
+                .unwrap_or_else(|e| {
+                    panic!("role award #{i} of the same (role_id, trophy_id) must be accepted: {e}")
+                });
+        }
+
+        assert_eq!(
+            role_trophies::Entity::find().all(&db).await.unwrap().len(),
+            3
+        );
     }
 
     #[tokio::test]
@@ -548,6 +740,10 @@ mod tests {
             .insert(&db)
             .await
             .expect("insert award");
+        role_award_active_model(guild.id, 7, trophy.id)
+            .insert(&db)
+            .await
+            .expect("insert role award");
         guild_settings::ActiveModel {
             guild_id: Set(guild.id),
             dedication_display: Set(Some(2)),
@@ -576,6 +772,7 @@ mod tests {
             guild_id: Set(guild.id),
             channel_id: Set(1),
             message_id: Set(2),
+            kind: Set("users".to_owned()),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
@@ -605,6 +802,13 @@ mod tests {
                 .all(&db)
                 .await
                 .expect("query awards")
+                .is_empty()
+        );
+        assert!(
+            role_trophies::Entity::find()
+                .all(&db)
+                .await
+                .expect("query role awards")
                 .is_empty()
         );
         assert!(
@@ -656,10 +860,18 @@ mod tests {
             .insert(&db)
             .await
             .expect("award doomed");
+        role_award_active_model(guild.id, 7, doomed.id)
+            .insert(&db)
+            .await
+            .expect("role award doomed");
         let kept_award = award_active_model(guild.id, 42, kept.id)
             .insert(&db)
             .await
             .expect("award kept");
+        let kept_role_award = role_award_active_model(guild.id, 7, kept.id)
+            .insert(&db)
+            .await
+            .expect("role award kept");
 
         trophies::Entity::delete_by_id(doomed.id)
             .exec(&db)
@@ -672,6 +884,17 @@ mod tests {
             .expect("query awards");
         assert_eq!(remaining.len(), 1, "only the doomed trophy's award is gone");
         assert_eq!(remaining[0].id, kept_award.id);
+
+        let remaining_roles = role_trophies::Entity::find()
+            .all(&db)
+            .await
+            .expect("query role awards");
+        assert_eq!(
+            remaining_roles.len(),
+            1,
+            "only the doomed trophy's role award is gone"
+        );
+        assert_eq!(remaining_roles[0].id, kept_role_award.id);
 
         // Guild itself is untouched.
         assert!(

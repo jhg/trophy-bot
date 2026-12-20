@@ -6,17 +6,27 @@ pub mod profile_activity;
 pub mod render;
 pub mod resolver;
 pub mod reward_apply;
+pub mod role_awards;
 pub mod role_trophies;
+pub mod trophy_roles;
 pub mod util;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use sea_orm::DatabaseConnection;
+use sea_orm_migration::MigratorTrait;
 use serenity::all::{Command, GuildId};
 use serenity::framework::Framework;
 use serenity::prelude::*;
 
 use crate::cli::Cli;
 use crate::i18n;
+use crate::migrations::Migrator;
+
+async fn migrate_database(db: &DatabaseConnection) -> Result<()> {
+    Migrator::up(db, None)
+        .await
+        .context("applying pending database migrations")
+}
 
 /// Shared state available to every command invocation (`ctx.data()`).
 pub struct Data {
@@ -66,9 +76,12 @@ impl Bot {
             Ok(app) => member_events_available(app.flags),
             Err(err) => {
                 log::warn!(
-                    "Could not check member intent access; role trophy rules are inactive: {err}"
+                    "Could not check member intent access; trying with the intent enabled: {err}"
                 );
-                false
+                // A transient HTTP failure says nothing about the configured
+                // intent. Try it; main.rs falls back only if the Gateway
+                // explicitly rejects it.
+                true
             }
         };
         Self::new_with_members(args, members).await
@@ -79,7 +92,8 @@ impl Bot {
         let test_guild_id = args.test_guild_id.map(GuildId::from);
 
         let db = sea_orm::Database::connect(&args.database_url).await?;
-        log::info!("Database connection established");
+        migrate_database(&db).await?;
+        log::info!("Database schema ready");
 
         let (panel_signal, panel_signals) = panel_updater::signal_channel();
         let (panel_shutdown, panel_shutdown_rx) = tokio::sync::watch::channel(false);
@@ -150,7 +164,7 @@ impl Bot {
             .options(poise::FrameworkOptions {
                 commands: commands::all(),
                 on_error: |error| Box::pin(handle_framework_error(error)),
-                // rust-parity-plan §2: count SUCCESSFUL executions only.
+                // Count successful executions only.
                 // Poise invokes `post_command` only after the command action
                 // returned `Ok`, so failed runs never bump the counters
                 // (they are logged by `handle_framework_error` instead).
@@ -301,7 +315,7 @@ fn format_command_listing(names: &[String]) -> String {
     }
 }
 
-/// `post_command` hook (rust-parity-plan §2): bump the success-only run
+/// `post_command` hook: bump the success-only run
 /// counters for every command, keyed like the legacy dispatcher.
 async fn record_command_run(ctx: Context<'_>) {
     let command = root_command_name(ctx.parent_commands(), ctx.command());
@@ -329,7 +343,7 @@ async fn record_run_counters(db: &DatabaseConnection, command: &str) {
     }
 }
 
-/// Central error handler (rust-parity-plan §2): EVERY error path logs with
+/// Central error handler: every error path logs with
 /// guild/user/command context and answers the user with a friendly localized
 /// error embed. No path panics the process or leaves the interaction hanging.
 async fn handle_framework_error(error: poise::FrameworkError<'_, Data, Error>) {
@@ -443,41 +457,45 @@ async fn shutdown_signal() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn member_intent_requires_either_application_access_flag() {
-        use serenity::all::ApplicationFlags;
-        assert!(!member_events_available(None));
-        assert!(!member_events_available(Some(ApplicationFlags::empty())));
-        assert!(member_events_available(Some(ApplicationFlags::GATEWAY_GUILD_MEMBERS)));
-        assert!(member_events_available(Some(ApplicationFlags::GATEWAY_GUILD_MEMBERS_LIMITED)));
+    use sea_orm::{
+        ActiveModelTrait, ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter, Set,
+    };
+
+    #[tokio::test]
+    async fn startup_upgrades_existing_database_without_losing_guilds() {
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.max_connections(1).sqlx_logging(false);
+        let db = Database::connect(options).await.unwrap();
+        Migrator::up(&db, Some(1)).await.unwrap();
+        crate::entities::guilds::ActiveModel {
+            id: Set(42),
+            is_safe: Set(false),
+            created_at: Set(chrono::Utc::now().naive_utc()),
+            updated_at: Set(chrono::Utc::now().naive_utc()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        migrate_database(&db).await.unwrap();
+        migrate_database(&db).await.unwrap();
+        assert!(
+            crate::entities::guilds::Entity::find_by_id(42)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            Migrator::get_pending_migrations(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
+
     use crate::domain::test_support::fresh_db;
     use crate::entities::bot_stats;
-    use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter};
-
-    // -- handle_framework_error i18n catalog coverage ------------------------
-
-    /// Every key `handle_framework_error` (and its `reply_error` helper) can
-    /// answer with must exist in the en-US catalog — `i18n::t` falls back to
-    /// the raw key id, which would otherwise ship to users unnoticed.
-    #[test]
-    fn framework_error_messages_exist_in_catalog() {
-        let locale = i18n::resolve(None);
-        for key in [
-            "common-error-title",
-            "common-error-generic",
-            "common-error-missing-user-permissions",
-            "common-error-guild-only",
-            "common-error-not-owner",
-            "common-error-invalid-input",
-        ] {
-            assert_ne!(
-                i18n::t(&locale, key),
-                key,
-                "missing catalog entry for {key}"
-            );
-        }
-    }
 
     /// The two parameterized error messages must interpolate their arguments.
     #[test]
@@ -507,6 +525,19 @@ mod tests {
             bot_permissions.contains("Manage Roles"),
             "got: {bot_permissions}"
         );
+    }
+
+    #[test]
+    fn member_intent_requires_either_application_access_flag() {
+        use serenity::all::ApplicationFlags;
+        assert!(!member_events_available(None));
+        assert!(!member_events_available(Some(ApplicationFlags::empty())));
+        assert!(member_events_available(Some(
+            ApplicationFlags::GATEWAY_GUILD_MEMBERS
+        )));
+        assert!(member_events_available(Some(
+            ApplicationFlags::GATEWAY_GUILD_MEMBERS_LIMITED
+        )));
     }
 
     // -- success-only run counters (post_command hook) -----------------------

@@ -85,7 +85,11 @@ impl Cli {
                 writeln!(buf, "{}", redact_ids(&line))
             })
             .init();
-        log::info!("Starting {} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        log::info!(
+            "Starting {} {}",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION")
+        );
 
         if let Err(e) = dotenv() {
             log::error!("Can not load .env file: {}", e);

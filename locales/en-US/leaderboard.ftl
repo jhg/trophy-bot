@@ -6,6 +6,12 @@ leaderboard-title = 🏆 { $guild }'s Leaderboard
 leaderboard-total = Total server score: **{ $total }** :medal:
 leaderboard-field-name = Leaderboard
 leaderboard-empty = No scores yet
+leaderboard-role-title = 🏆 { $guild }'s Role Leaderboard
+leaderboard-role-description =
+    Total role score: **{ $total }** :medal:
+
+    { $rows }
+leaderboard-role-empty = No role scores yet
 leaderboard-row = { $medal } **{ $rank }.-** { $name } ➤ **{ $score }** :medal:
 leaderboard-footer = Page { $page } of { $last }
 leaderboard-guild-fallback = Server

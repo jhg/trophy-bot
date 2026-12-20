@@ -238,11 +238,7 @@ mod tests {
     fn rename_avoids_collision_with_existing_final_name() {
         // "test 3" already exists untouched; the rename of id 3 would produce
         // "test 3" again, so a further disambiguator is appended until unique.
-        let renames = plan_renames(&input(&[
-            ("3", "test"),
-            ("7", "test"),
-            ("8", "test 3"),
-        ]));
+        let renames = plan_renames(&input(&[("3", "test"), ("7", "test"), ("8", "test 3")]));
         let ids: Vec<&str> = renames.iter().map(|r| r.legacy_id.as_str()).collect();
         assert_eq!(ids, vec!["3", "7"]);
         assert_eq!(renames[0].new_name, "test 3 2");

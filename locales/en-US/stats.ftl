@@ -15,6 +15,6 @@ stats-trophies-value =
     Runs: { $runs }
     Guilds stored: { $guilds }
     Trophies: { $trophies }
-    Awarded: { $awarded }
+    User and role awards: { $awarded }
 
 stats-uptime-value = { $days }d { $hours }h { $minutes }m { $seconds }s

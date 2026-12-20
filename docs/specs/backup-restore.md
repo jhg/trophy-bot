@@ -1,11 +1,16 @@
 # Backup and restore
 
 `backup` creates a portable `.tar.zst` archive containing a versioned manifest,
-JSONL rows for the nine bot tables, referenced files from
+JSONL rows for the twelve bot tables, referenced files from
 `IMAGES_DIR/<server_id>/<filename>`, and `.env`. Restore runs the required
 SeaORM migrations before importing rows; it does not import
 `seaql_migrations` as data. The archive contains credentials, so restrict
 access to it.
+
+The manifest records the schema migration version. Older archives without
+role awards remain restorable; panels from before panel kinds default to user
+leaderboards. Guild JSON exports are separately versioned and include the
+panel kind.
 
 ```sh
 ./trophy-bot backup ./backup.tar.zst

@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use sea_orm::{
     ColumnTrait, ConnectOptions, Database, DatabaseConnection, EntityTrait, QueryFilter,
 };
@@ -37,17 +37,17 @@ use crate::bot::commands::award::insert_awards;
 use crate::bot::commands::clear::clear_awards;
 use crate::bot::commands::create::{self, NewTrophy};
 use crate::bot::commands::revoke::revoke_awards;
-use crate::bot::commands::rewards::{add_reward, clear_rewards, AddOutcome};
+use crate::bot::commands::rewards::{AddOutcome, add_reward, clear_rewards};
 use crate::bot::panel_updater::{self, PanelFate};
 use crate::bot::render;
-use crate::bot::reward_apply::{self, bot_top_position, filter_assignable, RoleMeta};
+use crate::bot::reward_apply::{self, RoleMeta, bot_top_position, filter_assignable};
 use crate::cli::Cli;
 use crate::domain::normalize::normalize_name;
 use crate::domain::queries;
 use crate::entities::{trophies, user_trophies};
 use crate::i18n;
 use crate::import::{self, ImportOptions};
-use crate::legacy::{LegacyData, DEFAULT_LEGACY_DB_PATH};
+use crate::legacy::{DEFAULT_LEGACY_DB_PATH, LegacyData};
 use crate::migrations::Migrator;
 
 const SMOKE_DB_FILE: &str = "./smoke.sqlite";
@@ -235,21 +235,43 @@ async fn execute(
     let role_id = step_reward_setup(db, http, guild_id, report, cleanup).await?;
 
     // --- AWARD ×3 ------------------------------------------------------------
-    let target =
-        step_award(db, http, guild_id, bot_id, guild.owner_id, trophy.id, role_id, report).await?;
+    let target = step_award(
+        db,
+        http,
+        guild_id,
+        bot_id,
+        guild.owner_id,
+        trophy.id,
+        role_id,
+        report,
+    )
+    .await?;
 
     // --- LEADERBOARD ---------------------------------------------------------
     step_leaderboard(db, http, guild_id, &guild.name, target, report).await?;
 
     // --- REVOKE ×1 -----------------------------------------------------------
-    step_revoke(db, http, guild_id, bot_id, target, trophy.id, role_id, report).await?;
+    step_revoke(
+        db, http, guild_id, bot_id, target, trophy.id, role_id, report,
+    )
+    .await?;
 
     // --- CLEAR ---------------------------------------------------------------
     step_clear(db, http, guild_id, bot_id, target, role_id, report).await?;
 
     // --- PANEL ---------------------------------------------------------------
-    step_panel(db, http, guild_id, &guild.name, bot_id, target, trophy.id, report, cleanup)
-        .await?;
+    step_panel(
+        db,
+        http,
+        guild_id,
+        &guild.name,
+        bot_id,
+        target,
+        trophy.id,
+        report,
+        cleanup,
+    )
+    .await?;
 
     Ok(())
 }
@@ -263,15 +285,16 @@ async fn step_create(
 ) -> Result<trophies::Model> {
     const STEP: &str = "CREATE";
 
-    if let Err(err) =
-        create::validate_fields(TROPHY_NAME, None, None, TROPHY_VALUE, None, None)
-    {
+    if let Err(err) = create::validate_fields(TROPHY_NAME, None, None, TROPHY_VALUE, None, None) {
         return Err(report.fail(STEP, format!("field validation rejected: {err:?}")));
     }
     match create::precheck(db, gid, TROPHY_NAME).await {
         Ok(None) => {}
         Ok(Some(err)) => {
-            return Err(report.fail(STEP, format!("uniqueness/capacity precheck rejected: {err:?}")));
+            return Err(report.fail(
+                STEP,
+                format!("uniqueness/capacity precheck rejected: {err:?}"),
+            ));
         }
         Err(err) => return Err(report.fail(STEP, format!("precheck query failed: {err:#}"))),
     }
@@ -306,7 +329,10 @@ async fn step_create(
     if stored.normalized_name != expected {
         return Err(report.fail(
             STEP,
-            format!("normalized_name is `{}`, expected `{expected}`", stored.normalized_name),
+            format!(
+                "normalized_name is `{}`, expected `{expected}`",
+                stored.normalized_name
+            ),
         ));
     }
 
@@ -333,10 +359,16 @@ async fn step_reward_setup(
         Err(err) => return Err(report.fail(STEP, format!("clearing imported rewards: {err:#}"))),
     }
 
-    let role = match guild_id.create_role(http, EditRole::new().name(ROLE_NAME)).await {
+    let role = match guild_id
+        .create_role(http, EditRole::new().name(ROLE_NAME))
+        .await
+    {
         Ok(role) => role,
         Err(err) if is_missing_permission(&err) => {
-            report.skip(STEP, format!("bot lacks Manage Roles in the test guild: {err}"));
+            report.skip(
+                STEP,
+                format!("bot lacks Manage Roles in the test guild: {err}"),
+            );
             return Ok(None);
         }
         Err(err) => return Err(report.fail(STEP, format!("creating the temp role: {err}"))),
@@ -373,7 +405,9 @@ async fn step_award(
     let gid = guild_id.get() as i64;
 
     let mut target = owner_id;
-    award_db_side(db, gid, target, trophy_id, bot_id).await.map_err(|e| report.fail(STEP_DB, format!("{e:#}")))?;
+    award_db_side(db, gid, target, trophy_id, bot_id)
+        .await
+        .map_err(|e| report.fail(STEP_DB, format!("{e:#}")))?;
     report.pass(STEP_DB);
 
     let Some(role_id) = role_id else {
@@ -381,8 +415,13 @@ async fn step_award(
         return Ok(target);
     };
 
-    apply_engine(db, http, guild_id, bot_id, target).await.map_err(|e| report.fail(STEP_ROLE, format!("{e:#}")))?;
-    if member_has_role(http, guild_id, target, role_id).await.map_err(|e| report.fail(STEP_ROLE, format!("{e:#}")))? {
+    apply_engine(db, http, guild_id, bot_id, target)
+        .await
+        .map_err(|e| report.fail(STEP_ROLE, format!("{e:#}")))?;
+    if member_has_role(http, guild_id, target, role_id)
+        .await
+        .map_err(|e| report.fail(STEP_ROLE, format!("{e:#}")))?
+    {
         report.pass(STEP_ROLE);
         return Ok(target);
     }
@@ -396,9 +435,16 @@ async fn step_award(
         .await
         .map_err(|e| report.fail(STEP_ROLE, format!("cleanup of owner awards: {e:#}")))?;
     target = bot_id;
-    award_db_side(db, gid, target, trophy_id, bot_id).await.map_err(|e| report.fail(STEP_ROLE, format!("{e:#}")))?;
-    apply_engine(db, http, guild_id, bot_id, target).await.map_err(|e| report.fail(STEP_ROLE, format!("{e:#}")))?;
-    if member_has_role(http, guild_id, target, role_id).await.map_err(|e| report.fail(STEP_ROLE, format!("{e:#}")))? {
+    award_db_side(db, gid, target, trophy_id, bot_id)
+        .await
+        .map_err(|e| report.fail(STEP_ROLE, format!("{e:#}")))?;
+    apply_engine(db, http, guild_id, bot_id, target)
+        .await
+        .map_err(|e| report.fail(STEP_ROLE, format!("{e:#}")))?;
+    if member_has_role(http, guild_id, target, role_id)
+        .await
+        .map_err(|e| report.fail(STEP_ROLE, format!("{e:#}")))?
+    {
         report.pass(STEP_ROLE);
         return Ok(target);
     }
@@ -448,11 +494,21 @@ async fn award_db_side(
     if rows.len() != 3 {
         bail!("expected 3 award rows, found {}", rows.len());
     }
-    if let Some(row) = rows.iter().find(|row| row.awarded_by != Some(awarded_by.get() as i64)) {
-        bail!("award row {} has awarded_by {:?}, expected {}", row.id, row.awarded_by, awarded_by);
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row.awarded_by != Some(awarded_by.get() as i64))
+    {
+        bail!(
+            "award row {} has awarded_by {:?}, expected {}",
+            row.id,
+            row.awarded_by,
+            awarded_by
+        );
     }
 
-    let score = queries::user_score(db, gid, uid).await.context("recomputing the score")?;
+    let score = queries::user_score(db, gid, uid)
+        .await
+        .context("recomputing the score")?;
     if score != 300 {
         bail!("score after 3 awards is {score}, expected 300");
     }
@@ -477,7 +533,10 @@ async fn step_leaderboard(
     let board = queries::leaderboard(db, gid)
         .await
         .map_err(|e| report.fail(STEP, format!("leaderboard query failed: {e:#}")))?;
-    if !board.iter().any(|&(user, score)| user == uid && score == 300) {
+    if !board
+        .iter()
+        .any(|&(user, score)| user == uid && score == 300)
+    {
         return Err(report.fail(
             STEP,
             format!("domain query does not list user {uid} with score 300: {board:?}"),
@@ -493,7 +552,10 @@ async fn step_leaderboard(
         .map_err(|e| report.fail(STEP, format!("shared renderer failed: {e:#}")))?;
     let json = serde_json::to_value(&embed)
         .map_err(|e| report.fail(STEP, format!("embed serialization failed: {e}")))?;
-    let rows = json["fields"][0]["value"].as_str().unwrap_or_default().to_string();
+    let rows = json["fields"][0]["value"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
 
     let username = guild_id
         .member(http, target)
@@ -503,7 +565,10 @@ async fn step_leaderboard(
     let named = !username.is_empty() && rows.contains(&username);
     let mentioned = rows.contains(&format!("<@{uid}>"));
     if !(named || mentioned) {
-        return Err(report.fail(STEP, format!("rendered rows do not show the target user: {rows}")));
+        return Err(report.fail(
+            STEP,
+            format!("rendered rows do not show the target user: {rows}"),
+        ));
     }
     if !rows.contains("300") {
         return Err(report.fail(STEP, format!("rendered rows do not show score 300: {rows}")));
@@ -536,7 +601,10 @@ async fn step_revoke(
         .await
         .map_err(|e| report.fail(STEP_DB, format!("revoke_awards failed: {e:#}")))?;
     if removed != 1 {
-        return Err(report.fail(STEP_DB, format!("removed {removed} rows, expected exactly 1")));
+        return Err(report.fail(
+            STEP_DB,
+            format!("removed {removed} rows, expected exactly 1"),
+        ));
     }
     let remaining = user_trophies::Entity::find()
         .filter(user_trophies::Column::GuildId.eq(gid))
@@ -546,13 +614,19 @@ async fn step_revoke(
         .await
         .map_err(|e| report.fail(STEP_DB, format!("reading remaining rows: {e:#}")))?;
     if remaining.len() != 2 {
-        return Err(report.fail(STEP_DB, format!("{} rows remain, expected 2", remaining.len())));
+        return Err(report.fail(
+            STEP_DB,
+            format!("{} rows remain, expected 2", remaining.len()),
+        ));
     }
     let score = queries::user_score(db, gid, uid)
         .await
         .map_err(|e| report.fail(STEP_DB, format!("score query failed: {e:#}")))?;
     if score != 200 {
-        return Err(report.fail(STEP_DB, format!("score after revoke is {score}, expected 200")));
+        return Err(report.fail(
+            STEP_DB,
+            format!("score after revoke is {score}, expected 200"),
+        ));
     }
     report.pass(STEP_DB);
 
@@ -639,18 +713,28 @@ async fn step_panel(
     let gid = guild_id.get() as i64;
 
     let channel = match guild_id
-        .create_channel(http, CreateChannel::new(CHANNEL_NAME).kind(ChannelType::Text))
+        .create_channel(
+            http,
+            CreateChannel::new(CHANNEL_NAME).kind(ChannelType::Text),
+        )
         .await
     {
         Ok(channel) => channel,
         Err(err) if is_missing_permission(&err) => {
-            report.skip(STEP, format!("bot lacks Manage Channels in the test guild: {err}"));
+            report.skip(
+                STEP,
+                format!("bot lacks Manage Channels in the test guild: {err}"),
+            );
             return Ok(());
         }
         Err(err) => return Err(report.fail(STEP, format!("creating the temp channel: {err}"))),
     };
     cleanup.channel_id = Some(channel.id);
-    log::info!("smoke: created temp channel #{} ({})", CHANNEL_NAME, channel.id);
+    log::info!(
+        "smoke: created temp channel #{} ({})",
+        CHANNEL_NAME,
+        channel.id
+    );
 
     // Same render path and locale policy as `/panel create`.
     let locale = i18n::resolve(None);
@@ -667,9 +751,16 @@ async fn step_panel(
         .map_err(|e| report.fail(STEP, format!("save_panel failed: {e:#}")))?;
 
     // A real score change so the refreshed embed differs from the posted one.
-    insert_awards(db, gid, target.get() as i64, trophy_id, 1, bot_id.get() as i64)
-        .await
-        .map_err(|e| report.fail(STEP, format!("score change before refresh: {e:#}")))?;
+    insert_awards(
+        db,
+        gid,
+        target.get() as i64,
+        trophy_id,
+        1,
+        bot_id.get() as i64,
+    )
+    .await
+    .map_err(|e| report.fail(STEP, format!("score change before refresh: {e:#}")))?;
 
     let panel = panel_updater::get_panel(db, gid)
         .await
@@ -679,7 +770,10 @@ async fn step_panel(
         .await
         .map_err(|e| report.fail(STEP, format!("refresh_panel failed: {e:#}")))?;
     if fate != PanelFate::Updated {
-        return Err(report.fail(STEP, format!("refresh_panel returned {fate:?}, expected Updated")));
+        return Err(report.fail(
+            STEP,
+            format!("refresh_panel returned {fate:?}, expected Updated"),
+        ));
     }
 
     let fetched = channel
@@ -741,7 +835,13 @@ async fn diagnose_hierarchy(
     let meta: HashMap<i64, RoleMeta> = roles
         .iter()
         .map(|(id, role)| {
-            (id.get() as i64, RoleMeta { position: role.position, managed: role.managed })
+            (
+                id.get() as i64,
+                RoleMeta {
+                    position: role.position,
+                    managed: role.managed,
+                },
+            )
         })
         .collect();
     let bot_member = guild_id

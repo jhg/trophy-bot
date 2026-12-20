@@ -1,9 +1,11 @@
-# Legacy Node trophy management
+# Trophy management commands
 
 Historical behavior from `TrophyBot-Copy/commands/manage/` and `globals.js`.
 All seven commands default to Discord's Manage Guild permission. Node's
 custom `imsafe` gate also applies where a command declares legacy permissions.
-See [Rust behavior](rust-parity-plan.md) for the fixes.
+Current Rust behavior is documented below.
+
+## Node behavior (historical)
 
 | Command | Node behavior and material defects |
 |---|---|
@@ -21,3 +23,28 @@ raw path-like IDs can traverse quick.db paths (`globals.js:121-147`). Node's
 `doRewardRoles` uses an outdated permission flag and usually stops silently;
 in Administrator guilds it can run, so imported roles may have been applied
 there (`globals.js:169-235`).
+
+## Rust behavior
+
+The seven commands default to Administrator and can be delegated separately
+through Discord Integrations. Each command's subcommands share its setting;
+the bot has no runtime permission gate on these delegable commands.
+
+Trophies are selected by unique normalized name with autocomplete, not by
+numeric ID or substring matching. Names, emoji, dedication, description and
+details are limited to 50, 100, 50, 4000 and 1000 UTF-16 units. Values range
+from -999,999 to 999,999. There is no per-server trophy count limit.
+Trophy lists paginate rather than limiting the catalog size.
+
+`/award`, `/revoke`, and `/clear` accept exactly one user or role recipient.
+Role awards do not affect user scores or score-based rewards. `/award` and
+`/revoke` accept 1–50 copies; revocation removes copies of the selected trophy.
+`@everyone` is not a valid recipient.
+User score is computed from award rows, not stored separately. `/details` and
+`/export` replies are private. `/delete` asks for confirmation before removing
+the trophy and its dependent data; its buttons expire after 60 seconds.
+
+Images are stored under `images/<server_id>/<trophy_uuid>.<extension>`. PNG,
+JPEG, GIF, WebP and AVIF are accepted up to 26,148,864 bytes. `/edit` stores
+local filenames rather than Discord CDN URLs; see the
+[import and image layout](migration-import.md).

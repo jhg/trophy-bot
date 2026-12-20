@@ -1,7 +1,8 @@
 //! `/about` — static informational embed (spec: docs/specs/commands-utility.md).
 //!
 //! Links to GitHub, Ko-fi and the support server, credits the creator and
-//! shows the version pulled from `Cargo.toml` (per the spec's Rust target).
+//! shows the version pulled from `Cargo.toml` (documented in
+//! `docs/specs/commands-utility.md`).
 
 use poise::serenity_prelude as serenity;
 

@@ -6,14 +6,14 @@
 //!   via a parameterized query — no traversal, no substring surprises, no
 //!   lowest-ID tiebreaks (normalized names are unique per guild).
 //! - [`autocomplete_trophy`]: the user-facing ergonomics of the old fuzzy
-//!   matching live HERE instead — prefix match on the normalized name, at most
-//!   [`MAX_CHOICES`] choices, trophy name shown AND sent as the value.
+//!   matching live HERE instead — normalized prefix and ordered word-prefix
+//!   matches, at most [`MAX_CHOICES`] choices, trophy name shown AND sent as the value.
 //!
 //! Later batches (award, revoke, delete, edit, details) reuse both.
 
 use sea_orm::{ColumnTrait, DbErr, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
-use crate::bot::{util, Context, Error};
+use crate::bot::{Context, Error, util};
 use crate::domain::normalize::normalize_name;
 use crate::entities::trophies;
 use crate::i18n;
@@ -53,7 +53,11 @@ pub async fn resolve_trophy_or_reply(
         let locale = util::locale(&ctx);
         util::reply_error(
             ctx,
-            i18n::t_args(&locale, not_found_key, &[("input", input.to_string().into())]),
+            i18n::t_args(
+                &locale,
+                not_found_key,
+                &[("input", input.to_string().into())],
+            ),
             true,
         )
         .await?;
@@ -62,8 +66,9 @@ pub async fn resolve_trophy_or_reply(
 }
 
 /// Pure choice filter behind [`autocomplete_trophy`]: keeps the trophies whose
-/// normalized name starts with the normalized partial input, preserving the
-/// caller's ordering, capped at [`MAX_CHOICES`]. An empty partial normalizes
+/// normalized name starts with the normalized partial input, or each typed word
+/// prefixes the corresponding name word. Preserves the caller's ordering and
+/// caps results at [`MAX_CHOICES`]. An empty partial normalizes
 /// to `""` so every trophy matches — the user sees the guild's trophies right
 /// away when the option field is still blank.
 pub fn prefix_choices(names: &[(String, String)], partial: &str) -> Vec<String> {
@@ -71,17 +76,40 @@ pub fn prefix_choices(names: &[(String, String)], partial: &str) -> Vec<String> 
     // `normalize_name("")` falls back to the lowercased raw input, so a
     // whitespace-only partial yields e.g. " " which would match nothing;
     // treat blank input as "show everything" explicitly.
-    let needle = if partial.trim().is_empty() { String::new() } else { needle };
+    let needle = if partial.trim().is_empty() {
+        String::new()
+    } else {
+        needle
+    };
+    let words: Vec<String> = partial
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(normalize_name)
+        .collect();
     names
         .iter()
-        .filter(|(_, normalized)| normalized.starts_with(&needle))
+        .filter(|(name, normalized)| {
+            normalized.starts_with(&needle)
+                || (words.len() > 1 && word_prefixes_match(name, &words))
+        })
         .map(|(name, _)| name.clone())
         .take(MAX_CHOICES)
         .collect()
 }
 
-/// Poise autocomplete callback for `trophy` options: prefix match on the
-/// guild's normalized trophy names, alphabetical, max [`MAX_CHOICES`]. The
+fn word_prefixes_match(name: &str, words: &[String]) -> bool {
+    let mut name_words = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    words.iter().all(|typed| {
+        name_words
+            .next()
+            .is_some_and(|word| normalize_name(word).starts_with(typed))
+    })
+}
+
+/// Poise autocomplete callback for `trophy` options: normalized prefix or
+/// ordered word-prefix match on guild trophy names, alphabetical, max [`MAX_CHOICES`]. The
 /// choice label and value are both the trophy name (names are unique per
 /// guild). Autocomplete cannot report errors to the user, so DB failures are
 /// logged and yield no choices.
@@ -121,7 +149,12 @@ mod tests {
 
     /// Inserts a trophy, auto-creating the guild row the FK needs.
     async fn insert_trophy(db: &DatabaseConnection, guild_id: i64, name: &str) -> Uuid {
-        if guilds::Entity::find_by_id(guild_id).one(db).await.unwrap().is_none() {
+        if guilds::Entity::find_by_id(guild_id)
+            .one(db)
+            .await
+            .unwrap()
+            .is_none()
+        {
             insert_guild(db, guild_id).await;
         }
         let id = Uuid::now_v7();
@@ -156,7 +189,12 @@ mod tests {
         let db = fresh_db().await;
         let id = insert_trophy(&db, 1, "Gold Medal").await;
 
-        for input in ["Gold Medal", "gold medal", "GOLD-MEDAL!", "  g o l d medal  "] {
+        for input in [
+            "Gold Medal",
+            "gold medal",
+            "GOLD-MEDAL!",
+            "  g o l d medal  ",
+        ] {
             let found = resolve_trophy(&db, 1, input).await.unwrap();
             assert_eq!(found.map(|t| t.id), Some(id), "input: {input:?}");
         }
@@ -170,7 +208,12 @@ mod tests {
 
         assert!(resolve_trophy(&db, 1, "gold").await.unwrap().is_none());
         assert!(resolve_trophy(&db, 1, "golden").await.unwrap().is_none());
-        assert!(resolve_trophy(&db, 1, "Golden Medal").await.unwrap().is_some());
+        assert!(
+            resolve_trophy(&db, 1, "Golden Medal")
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -215,24 +258,59 @@ mod tests {
         let here = insert_trophy(&db, 1, "Gold Medal").await;
         let there = insert_trophy(&db, 2, "Gold Medal").await;
 
-        assert_eq!(resolve_trophy(&db, 1, "gold medal").await.unwrap().map(|t| t.id), Some(here));
-        assert_eq!(resolve_trophy(&db, 2, "gold medal").await.unwrap().map(|t| t.id), Some(there));
-        assert!(resolve_trophy(&db, 3, "gold medal").await.unwrap().is_none());
+        assert_eq!(
+            resolve_trophy(&db, 1, "gold medal")
+                .await
+                .unwrap()
+                .map(|t| t.id),
+            Some(here)
+        );
+        assert_eq!(
+            resolve_trophy(&db, 2, "gold medal")
+                .await
+                .unwrap()
+                .map(|t| t.id),
+            Some(there)
+        );
+        assert!(
+            resolve_trophy(&db, 3, "gold medal")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     // --- prefix_choices ---
 
     fn pairs(names: &[&str]) -> Vec<(String, String)> {
-        names.iter().map(|n| (n.to_string(), normalize_name(n))).collect()
+        names
+            .iter()
+            .map(|n| (n.to_string(), normalize_name(n)))
+            .collect()
     }
 
     #[test]
     fn prefix_matches_normalized_names() {
         let names = pairs(&["Golden Medal", "Gold Star", "Silver Medal"]);
-        assert_eq!(prefix_choices(&names, "gold"), vec!["Golden Medal", "Gold Star"]);
+        assert_eq!(
+            prefix_choices(&names, "gold"),
+            vec!["Golden Medal", "Gold Star"]
+        );
         assert_eq!(prefix_choices(&names, "GOLD-S"), vec!["Gold Star"]);
         assert_eq!(prefix_choices(&names, "silver medal"), vec!["Silver Medal"]);
         assert_eq!(prefix_choices(&names, "medal"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn matches_ordered_word_prefixes_without_matching_other_words() {
+        let names = pairs(&["Mining Ace", "Mining Medal", "Gold Medal", "Medal Mining"]);
+        assert_eq!(prefix_choices(&names, "min med"), vec!["Mining Medal"]);
+        assert_eq!(prefix_choices(&names, "mining medal"), vec!["Mining Medal"]);
+        assert_eq!(prefix_choices(&names, "med min"), vec!["Medal Mining"]);
+        assert_eq!(
+            prefix_choices(&names, "min medal extra"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

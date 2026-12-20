@@ -1,21 +1,21 @@
 //! `/delete` — delete a trophy from the guild (batch C9).
 //!
 //! Spec: docs/specs/commands-trophy-management.md §/delete. Parity fixes:
-//! - F10: hard delete of the trophy row — the `user_trophies` FK
-//!   `ON DELETE CASCADE` removes every award of it (no whole-users rewrite,
-//!   no `cleanseTrophies` type-mismatch orphans); role rewards ARE recomputed
-//!   for every affected user (the legacy bot never did); the image file is
-//!   unlinked only when the trophy actually has one (no `./images/null`
-//!   attempts) with failures logged, not swallowed.
+//! - F10: hard delete of the trophy row — the `user_trophies` and
+//!   `role_trophies` FK `ON DELETE CASCADE` remove every award of it (no
+//!   whole-users rewrite, no `cleanseTrophies` type-mismatch orphans); role
+//!   rewards ARE recomputed for every affected user (the legacy bot never
+//!   did); the image file is unlinked only when the trophy actually has one
+//!   (no `./images/null` attempts) with failures logged, not swallowed.
 //! - F12 (shared): trophy resolved by exact normalized name with autocomplete
 //!   (`src/bot/resolver.rs`) — no numeric-ID branch, no path traversal.
-//! - Spec Rust target: the destructive delete is CONFIRMED with a
+//! - The destructive delete is CONFIRMED with a
 //!   confirm/cancel button pair (built on the C16 button infrastructure in
 //!   `src/bot/buttons.rs`, which also runs the actual deletion on confirm).
 //!   The handler below only resolves the trophy and issues the warning; only
 //!   the invoker may press the buttons, and they expire like /forgetme's.
 //!   Legacy /delete was a one-shot un-confirmed hard delete — the added
-//!   confirmation is a documented intentional delta (rust-parity-plan.md §4).
+//!   confirmation is documented in `docs/specs/commands-trophy-management.md`.
 //!
 //! Score needs no fixup (ADR 0006: never stored — every reader recomputes
 //! `SUM(value)`, which drops automatically once the awards cascade away).
@@ -32,8 +32,8 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::bot::{buttons, resolver, util, Context, Error};
-use crate::entities::{trophies, user_trophies};
+use crate::bot::{Context, Error, buttons, resolver, util};
+use crate::entities::{role_trophies, trophies, user_trophies};
 use crate::i18n;
 
 /// Distinct users holding at least one award of `trophy_id`. Must run BEFORE
@@ -61,28 +61,51 @@ pub(crate) async fn affected_user_ids(
 pub(crate) async fn delete_trophy<C: TransactionTrait>(
     db: &C,
     trophy_id: Uuid,
-) -> anyhow::Result<Vec<i64>> {
+) -> anyhow::Result<DeletedTrophyAwards> {
     let txn = db.begin().await?;
     let affected = affected_user_ids(&txn, trophy_id).await?;
+    let role_awards = role_trophies::Entity::find()
+        .filter(role_trophies::Column::TrophyId.eq(trophy_id))
+        .count(&txn)
+        .await?;
     trophies::Entity::delete_by_id(trophy_id).exec(&txn).await?;
     txn.commit().await?;
-    Ok(affected)
+    Ok(DeletedTrophyAwards {
+        affected_users: affected,
+        removed_role_awards: role_awards,
+    })
 }
 
-/// Awards currently referencing `trophy_id` (what the FK cascade will wipe),
-/// shown in the confirmation warning so the invoker knows the blast radius.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DeletedTrophyAwards {
+    pub affected_users: Vec<i64>,
+    pub removed_role_awards: u64,
+}
+
+/// Awards currently referencing `trophy_id` — user and role awards alike
+/// (what the FK cascades will wipe), shown in the confirmation warning so
+/// the invoker knows the blast radius.
 pub(crate) async fn award_count(
     db: &impl ConnectionTrait,
     trophy_id: Uuid,
 ) -> Result<u64, sea_orm::DbErr> {
-    user_trophies::Entity::find()
+    let user_awards = user_trophies::Entity::find()
         .filter(user_trophies::Column::TrophyId.eq(trophy_id))
         .count(db)
-        .await
+        .await?;
+    let role_awards = role_trophies::Entity::find()
+        .filter(role_trophies::Column::TrophyId.eq(trophy_id))
+        .count(db)
+        .await?;
+    Ok(user_awards + role_awards)
 }
 
 /// Delete a trophy from your server.
-#[poise::command(slash_command, guild_only, default_member_permissions = "MANAGE_GUILD", required_permissions = "MANAGE_GUILD")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "ADMINISTRATOR"
+)]
 pub async fn delete(
     ctx: Context<'_>,
     #[description = "Name of the trophy to delete"]
@@ -104,7 +127,7 @@ pub async fn delete(
         return Ok(());
     };
 
-    // Confirmation step (spec Rust target): nothing is deleted here. The
+    // Confirmation step: nothing is deleted here. The
     // warning states how many awards the cascade will remove; the buttons
     // encode the invoker, the trophy UUID and the issue time, and are
     // consumed by `src/bot/buttons.rs::handle_trophy_delete`.
@@ -115,7 +138,10 @@ pub async fn delete(
         .title(i18n::t_args(
             &locale,
             "delete-confirm-title",
-            &[("emoji", model.emoji.clone().into()), ("name", model.name.clone().into())],
+            &[
+                ("emoji", model.emoji.clone().into()),
+                ("name", model.name.clone().into()),
+            ],
         ))
         .description(i18n::t_args(
             &locale,
@@ -204,12 +230,29 @@ mod tests {
             trophy_id: Set(trophy_id),
             awarded_by: Set(None),
             awarded_at: Set(now()),
+            awarded_at_known: Set(true),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
         .insert(db)
         .await
         .expect("insert award");
+    }
+
+    async fn role_award(db: &DatabaseConnection, guild_id: i64, role_id: i64, trophy_id: Uuid) {
+        role_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(guild_id),
+            role_id: Set(role_id),
+            trophy_id: Set(trophy_id),
+            awarded_by: Set(None),
+            awarded_at: Set(now()),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(db)
+        .await
+        .expect("insert role award");
     }
 
     // --- affected_user_ids ---
@@ -250,18 +293,38 @@ mod tests {
         let kept = insert_trophy(&db, 1, "Kept", 5, None).await;
         award(&db, 1, 42, doomed.id).await;
         award(&db, 1, 42, kept.id).await;
+        role_award(&db, 1, 700, doomed.id).await;
 
         let affected = delete_trophy(&db, doomed.id).await.unwrap();
-        assert_eq!(affected, vec![42], "holder collected before the cascade");
+        assert_eq!(
+            affected.affected_users,
+            vec![42],
+            "holder collected before the cascade"
+        );
+        assert_eq!(affected.removed_role_awards, 1);
 
         assert!(
-            trophies::Entity::find_by_id(doomed.id).one(&db).await.unwrap().is_none(),
+            trophies::Entity::find_by_id(doomed.id)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none(),
             "hard delete: the row is gone, not tombstoned"
         );
-        assert!(trophies::Entity::find_by_id(kept.id).one(&db).await.unwrap().is_some());
+        assert!(
+            trophies::Entity::find_by_id(kept.id)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some()
+        );
 
         let remaining = user_trophies::Entity::find().all(&db).await.unwrap();
-        assert_eq!(remaining.len(), 1, "only the doomed trophy's awards cascade away");
+        assert_eq!(
+            remaining.len(),
+            1,
+            "only the doomed trophy's awards cascade away"
+        );
         assert_eq!(remaining[0].trophy_id, kept.id);
     }
 
@@ -288,8 +351,15 @@ mod tests {
         let unused = insert_trophy(&db, 1, "Unused", 10, None).await;
 
         let affected = delete_trophy(&db, unused.id).await.unwrap();
-        assert!(affected.is_empty());
-        assert!(trophies::Entity::find_by_id(unused.id).one(&db).await.unwrap().is_none());
+        assert!(affected.affected_users.is_empty());
+        assert_eq!(affected.removed_role_awards, 0);
+        assert!(
+            trophies::Entity::find_by_id(unused.id)
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -320,7 +390,7 @@ mod tests {
         assert_eq!(before, vec![500]);
 
         let affected = delete_trophy(&db, doomed.id).await.unwrap();
-        assert_eq!(affected, vec![42]);
+        assert_eq!(affected.affected_users, vec![42]);
 
         let (after, configured) = crate::bot::reward_apply::target_for_user(&db, 1, 42)
             .await
@@ -344,9 +414,12 @@ mod tests {
         award(&db, 1, 42, doomed.id).await;
         award(&db, 1, 42, doomed.id).await; // duplicates count individually
         award(&db, 1, 43, doomed.id).await;
+        role_award(&db, 1, 7, doomed.id).await;
+        role_award(&db, 1, 7, doomed.id).await;
         award(&db, 1, 99, other.id).await; // other trophy → excluded
+        role_award(&db, 1, 7, other.id).await; // other trophy → excluded
 
-        assert_eq!(award_count(&db, doomed.id).await.unwrap(), 3);
+        assert_eq!(award_count(&db, doomed.id).await.unwrap(), 5);
     }
 
     // --- i18n catalog ---
@@ -360,10 +433,16 @@ mod tests {
             "delete-success",
             &[("emoji", "🏅".into()), ("name", "Gold".into())],
         );
-        assert!(success.contains("🏅") && success.contains("Gold"), "{success}");
+        assert!(
+            success.contains("🏅") && success.contains("Gold"),
+            "{success}"
+        );
 
-        let not_found =
-            i18n::t_args(&locale, "delete-error-not-found", &[("input", "Nope".into())]);
+        let not_found = i18n::t_args(
+            &locale,
+            "delete-error-not-found",
+            &[("input", "Nope".into())],
+        );
         assert!(not_found.contains("Nope"), "{not_found}");
     }
 
@@ -380,8 +459,11 @@ mod tests {
 
         // The warning states the blast radius and the expiry window, with
         // singular/plural/zero award counts all rendering.
-        for (awards, needle) in [(0i64, "nobody"), (1, "1 existing award"), (3, "3 existing awards")]
-        {
+        for (awards, needle) in [
+            (0i64, "nobody"),
+            (1, "1 existing award"),
+            (3, "3 existing awards"),
+        ] {
             let description = i18n::t_args(
                 &locale,
                 "delete-confirm-description",

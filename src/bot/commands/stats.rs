@@ -18,14 +18,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use poise::serenity_prelude as serenity;
-use sea_orm::sea_query::{Expr, ExprTrait, OnConflict};
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, EntityTrait, NotSet, PaginatorTrait, QueryFilter, Set,
-    TransactionSession, TransactionTrait,
-};
+use sea_orm::sea_query::{Alias, Expr, ExprTrait, OnConflict, Query};
+use sea_orm::{ConnectionTrait, EntityTrait, NotSet, Set, TransactionSession, TransactionTrait};
 
 use crate::bot::{Context, Data, Error, util};
-use crate::entities::{bot_stats, guilds, trophies, user_trophies};
+use crate::entities::bot_stats;
 use crate::i18n::{self, LanguageIdentifier};
 
 /// `bot_stats` row holding lifetime successful command runs. Matches the
@@ -52,6 +49,7 @@ async fn stats_command(ctx: Context<'_>) -> Result<(), Error> {
     let locale = util::locale(&ctx);
     let db = &ctx.data().db;
 
+    ctx.defer().await?;
     let snapshot = load_snapshot(db).await?;
 
     let cache = &ctx.serenity_context().cache;
@@ -85,7 +83,11 @@ async fn stats_command(ctx: Context<'_>) -> Result<(), Error> {
         .title(i18n::t(&locale, "stats-title"))
         .colour(util::COLOR_MAIN)
         .field(i18n::t(&locale, "stats-discord-label"), discord_value, true)
-        .field(i18n::t(&locale, "stats-trophies-label"), trophies_value, true);
+        .field(
+            i18n::t(&locale, "stats-trophies-label"),
+            trophies_value,
+            true,
+        );
     util::reply_embed(ctx, embed, false).await?;
 
     // Success-only counters (F34) are bumped by the framework `post_command`
@@ -100,35 +102,54 @@ pub struct StatsSnapshot {
     pub guilds: u64,
     /// `COUNT(*)` of trophy definitions.
     pub trophies: u64,
-    /// `COUNT(*)` of individual awards (`user_trophies` rows).
+    /// `COUNT(*)` of individual user and role award rows.
     pub awards: u64,
     /// Lifetime command runs: imported historical total + successful runs
     /// recorded post-cutover. `0` when the counter row does not exist yet.
     pub command_runs: i64,
 }
 
-/// Loads the live counts (F34) plus the lifetime run counter.
+/// Loads the live counts (F34) plus the lifetime run counter in one round trip.
 pub async fn load_snapshot<C: ConnectionTrait>(db: &C) -> anyhow::Result<StatsSnapshot> {
-    let guilds = guilds::Entity::find()
-        .count(db)
+    // These scalar subqueries keep the counts independent (avoiding row
+    // multiplication from joins) while reading them in one DB statement.
+    // The SQL is portable across our supported SQLite and PostgreSQL backends.
+    let stmt = Query::select()
+        .expr_as(
+            Expr::cust("(SELECT COUNT(*) FROM guilds)"),
+            Alias::new("guilds"),
+        )
+        .expr_as(
+            Expr::cust("(SELECT COUNT(*) FROM trophies)"),
+            Alias::new("trophies"),
+        )
+        .expr_as(
+            Expr::cust(
+                "(SELECT COUNT(*) FROM user_trophies) + (SELECT COUNT(*) FROM role_trophies)",
+            ),
+            Alias::new("awards"),
+        )
+        .expr_as(
+            Expr::cust("COALESCE((SELECT total FROM bot_stats WHERE name = 'total'), 0)"),
+            Alias::new("command_runs"),
+        )
+        .to_owned();
+    let row = db
+        .query_one(&stmt)
         .await
-        .context("counting guilds")?;
-    let trophies = trophies::Entity::find()
-        .count(db)
-        .await
-        .context("counting trophies")?;
-    let awards = user_trophies::Entity::find()
-        .count(db)
-        .await
-        .context("counting awards")?;
-    let command_runs = bot_stats::Entity::find()
-        .filter(bot_stats::Column::Name.eq(TOTAL_COUNTER))
-        .one(db)
-        .await
-        .context("reading the `total` run counter")?
-        .map_or(0, |row| row.total);
+        .context("loading global stats snapshot")?
+        .ok_or_else(|| anyhow::anyhow!("stats snapshot query returned no row"))?;
+    let guilds = row.try_get_by_index::<i64>(0)? as u64;
+    let trophies = row.try_get_by_index::<i64>(1)? as u64;
+    let awards = row.try_get_by_index::<i64>(2)? as u64;
+    let command_runs = row.try_get_by_index::<i64>(3)?;
 
-    Ok(StatsSnapshot { guilds, trophies, awards, command_runs })
+    Ok(StatsSnapshot {
+        guilds,
+        trophies,
+        awards,
+        command_runs,
+    })
 }
 
 /// Records one **successful** command run: bumps the global `total` counter
@@ -136,11 +157,19 @@ pub async fn load_snapshot<C: ConnectionTrait>(db: &C) -> anyhow::Result<StatsSn
 /// historical rows are continued, not reset). Both upserts run in a single
 /// transaction so the two counters never drift apart; callers already inside
 /// a transaction get a nested savepoint.
-pub async fn record_successful_run<C: TransactionTrait>(db: &C, command: &str) -> anyhow::Result<()> {
-    let txn = db.begin().await.context("beginning bot_stats counter transaction")?;
+pub async fn record_successful_run<C: TransactionTrait>(
+    db: &C,
+    command: &str,
+) -> anyhow::Result<()> {
+    let txn = db
+        .begin()
+        .await
+        .context("beginning bot_stats counter transaction")?;
     increment_counter(&txn, TOTAL_COUNTER).await?;
     increment_counter(&txn, command).await?;
-    txn.commit().await.context("committing bot_stats counters")?;
+    txn.commit()
+        .await
+        .context("committing bot_stats counters")?;
     Ok(())
 }
 
@@ -172,7 +201,12 @@ async fn increment_counter<C: ConnectionTrait>(db: &C, name: &str) -> anyhow::Re
 /// Splits an uptime into `(days, hours, minutes, seconds)`.
 pub fn uptime_parts(uptime: Duration) -> (u64, u64, u64, u64) {
     let secs = uptime.as_secs();
-    (secs / 86_400, secs % 86_400 / 3_600, secs % 3_600 / 60, secs % 60)
+    (
+        secs / 86_400,
+        secs % 86_400 / 3_600,
+        secs % 3_600 / 60,
+        secs % 60,
+    )
 }
 
 /// Formats an uptime with the localized `Xd Xh Xm Xs` pattern.
@@ -194,7 +228,8 @@ pub fn format_uptime(locale: &LanguageIdentifier, uptime: Duration) -> String {
 mod tests {
     use super::*;
     use crate::domain::test_support::{fresh_db, insert_guild, now};
-    use sea_orm::{ActiveModelTrait, DatabaseConnection};
+    use crate::entities::{role_trophies, trophies, user_trophies};
+    use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, QueryFilter};
     use uuid::Uuid;
 
     async fn seed_trophy(db: &DatabaseConnection, guild_id: i64, name: &str) -> Uuid {
@@ -231,6 +266,7 @@ mod tests {
             trophy_id: Set(trophy_id),
             awarded_by: Set(None),
             awarded_at: Set(now()),
+            awarded_at_known: Set(true),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
@@ -267,7 +303,12 @@ mod tests {
         let snapshot = load_snapshot(&db).await.expect("load snapshot");
         assert_eq!(
             snapshot,
-            StatsSnapshot { guilds: 0, trophies: 0, awards: 0, command_runs: 0 }
+            StatsSnapshot {
+                guilds: 0,
+                trophies: 0,
+                awards: 0,
+                command_runs: 0
+            }
         );
     }
 
@@ -282,20 +323,42 @@ mod tests {
         seed_award(&db, 100, 500, gold).await;
         seed_award(&db, 100, 500, gold).await;
         seed_award(&db, 100, 501, gold).await;
+        role_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(100),
+            role_id: Set(700),
+            trophy_id: Set(gold),
+            awarded_by: Set(None),
+            awarded_at: Set(now()),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
         seed_counter(&db, TOTAL_COUNTER, 104_913).await;
 
         let snapshot = load_snapshot(&db).await.expect("load snapshot");
         assert_eq!(
             snapshot,
-            StatsSnapshot { guilds: 2, trophies: 2, awards: 3, command_runs: 104_913 }
+            StatsSnapshot {
+                guilds: 2,
+                trophies: 2,
+                awards: 4,
+                command_runs: 104_913
+            }
         );
     }
 
     #[tokio::test]
     async fn record_successful_run_creates_both_counters() {
         let db = fresh_db().await;
-        record_successful_run(&db, "stats").await.expect("record run");
-        record_successful_run(&db, "stats").await.expect("record run");
+        record_successful_run(&db, "stats")
+            .await
+            .expect("record run");
+        record_successful_run(&db, "stats")
+            .await
+            .expect("record run");
 
         assert_eq!(counter(&db, "total").await, Some(2));
         assert_eq!(counter(&db, "stats").await, Some(2));
@@ -307,7 +370,9 @@ mod tests {
         seed_counter(&db, TOTAL_COUNTER, 104_913).await;
         seed_counter(&db, "stats", 766).await;
 
-        record_successful_run(&db, "stats").await.expect("record run");
+        record_successful_run(&db, "stats")
+            .await
+            .expect("record run");
 
         assert_eq!(counter(&db, "total").await, Some(104_914));
         assert_eq!(counter(&db, "stats").await, Some(767));
@@ -323,7 +388,9 @@ mod tests {
         // outer transaction back discards both counter bumps together, so the
         // `total` and per-command counters cannot drift apart.
         let outer = db.begin().await.expect("begin outer transaction");
-        record_successful_run(&outer, "stats").await.expect("record run");
+        record_successful_run(&outer, "stats")
+            .await
+            .expect("record run");
         outer.rollback().await.expect("rollback outer transaction");
 
         assert_eq!(counter(&db, "total").await, None);
@@ -331,7 +398,9 @@ mod tests {
 
         // And committing persists both.
         let outer = db.begin().await.expect("begin outer transaction");
-        record_successful_run(&outer, "stats").await.expect("record run");
+        record_successful_run(&outer, "stats")
+            .await
+            .expect("record run");
         outer.commit().await.expect("commit outer transaction");
 
         assert_eq!(counter(&db, "total").await, Some(1));
@@ -354,8 +423,14 @@ mod tests {
     fn stats_messages_exist_in_catalog() {
         let locale = i18n::resolve(None);
         assert_ne!(i18n::t(&locale, "stats-title"), "stats-title");
-        assert_ne!(i18n::t(&locale, "stats-discord-label"), "stats-discord-label");
-        assert_ne!(i18n::t(&locale, "stats-trophies-label"), "stats-trophies-label");
+        assert_ne!(
+            i18n::t(&locale, "stats-discord-label"),
+            "stats-discord-label"
+        );
+        assert_ne!(
+            i18n::t(&locale, "stats-trophies-label"),
+            "stats-trophies-label"
+        );
 
         // Fluent wraps placeables in bidi isolation marks; strip them so we
         // can assert on the plain "1d 1h 1m 1s" shape.
@@ -368,9 +443,16 @@ mod tests {
         let discord = i18n::t_args(
             &locale,
             "stats-discord-value",
-            &[("servers", 7.into()), ("users", 42.into()), ("uptime", "1d".into())],
+            &[
+                ("servers", 7.into()),
+                ("users", 42.into()),
+                ("uptime", "1d".into()),
+            ],
         );
-        assert!(discord.contains('7') && discord.contains("42"), "got: {discord}");
+        assert!(
+            discord.contains('7') && discord.contains("42"),
+            "got: {discord}"
+        );
 
         let trophies = i18n::t_args(
             &locale,

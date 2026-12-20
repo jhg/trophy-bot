@@ -4,15 +4,16 @@
 
 Trophy Bot is a Discord gamification bot: server admins create trophies and
 award them to members; leaderboards and score-threshold roles provide rewards.
-This repository contains the Rust rewrite (Serenity, Poise, SeaORM). The legacy
-Node.js source under `TrophyBot-Copy/` is a behavioral reference, not runtime
-code.
+This repository maintains the Rust bot (Serenity, Poise, SeaORM). The legacy
+Node.js source under `TrophyBot-Copy/` is a historical behavioral reference,
+not runtime code.
 
 ## Sources of truth
 
 - Start with `docs/specs/README.md` for the complete command index.
-- Use `docs/specs/rust-parity-plan.md` for intended parity, bug fixes, behavior
-  changes, and cutover criteria; use the per-area specs for detailed behavior.
+- Use the current Rust behavior sections in the per-area command specs for
+  product behavior and permissions. The Node behavior tables and
+  `core-behaviors.md` are historical references only.
 - Use `docs/specs/schema.md` for the database schema and `docs/specs/migration-import.md`
   for legacy data conversion. Architecture decisions live under `docs/adr/`.
 - Validate legacy claims against `TrophyBot-Copy/` when needed. Spec citations
@@ -29,6 +30,11 @@ code.
 - Change the schema only through SeaORM migrations in `src/migrations/` using
   the schema API. Migrations must work on SQLite (development) and PostgreSQL
   (production); do not use raw SQL for schema changes.
+- Treat migrations already pushed to a shared branch, or possibly applied to a
+  database, as immutable. Check their Git history before editing them; put
+  later schema or data changes in a new migration instead. Edit a migration
+  only while it is still unpublished and has not been applied outside disposable
+  local test databases.
 - Keep regular tests independent of git-excluded production snapshots.
 
 ## Running and validation
@@ -36,7 +42,8 @@ code.
 - `cargo run` starts the bot. Set `DISCORD_TOKEN`, `DISCORD_BOT_ID`, and
   `DATABASE_URL` through the environment or `.env`; `TEST_GUILD_ID`, shard
   options, and `--debug` are available for development.
-- `cargo run -- up` applies pending migrations; `status`, `down`, `fresh`,
+- Normal bot startup applies pending SeaORM migrations before connecting to
+  Discord. `cargo run -- up` also applies them explicitly; `status`, `down`, `fresh`,
   `refresh`, and `reset` are separate subcommands. `fresh` drops all tables;
   check `DATABASE_URL` before running a destructive migration command. The
   URL scheme selects `sqlite://` or `postgres://`.

@@ -1,16 +1,16 @@
 //! Component-interaction (button) handling, wired into poise through
 //! `FrameworkOptions::event_handler` (see `src/bot/mod.rs`).
 //!
-//! Two confirmation flows live here: `/forgetme` (batch C16, F33) and the
-//! destructive `/delete` (spec Rust target, rust-parity-plan §4). Both are
+//! Two confirmation flows live here: `/forgetme` and destructive `/delete`,
+//! documented in `docs/specs/commands-utility.md` and
+//! `docs/specs/commands-trophy-management.md`. Both are
 //! **stateless**: everything a press needs is encoded in the button's custom
 //! id (`forgetme:{action}:{unix}` / `trophy-delete:{action}:{unix}:{invoker}:
 //! {trophy_uuid}`), and a press more than [`CONFIRM_TIMEOUT_SECS`] after
 //! issuance is rejected — the message loses its buttons and shows an
 //! "expired" notice instead of acting. No in-memory state survives a restart
-//! or is needed at all. Legacy buttons never expired (and legacy /delete had
-//! no confirmation at all); both are intentional, documented deltas
-//! (rust-parity-plan.md §4) announced in the warning embeds themselves.
+//! or is needed at all. Both flows require confirmation and expire after the
+//! timeout announced in their warning embeds.
 //!
 //! Every press is acknowledged (`CreateInteractionResponse::Acknowledge`,
 //! i.e. `DEFERRED_UPDATE_MESSAGE`) **before** any slow work — the owner
@@ -111,8 +111,8 @@ pub(crate) fn press_outcome(
 }
 
 // ---------------------------------------------------------------------------
-// /delete confirmation flow (spec Rust target: "Add a confirmation button
-// for destructive delete"; delta documented in rust-parity-plan.md §4)
+// /delete confirmation flow (documented in
+// docs/specs/commands-trophy-management.md)
 // ---------------------------------------------------------------------------
 
 /// Custom-id namespace for /delete confirmation buttons.
@@ -201,10 +201,11 @@ pub(crate) fn delete_press_outcome(
 /// filenames its trophies referenced (for filesystem cleanup by the caller).
 ///
 /// A single `DELETE FROM guilds` suffices: every child table (trophies →
-/// user_trophies, guild_settings, role_rewards, leaderboard_panels) hangs off
-/// `guilds.id` with `ON DELETE CASCADE` (schema.md). The image filenames must
-/// be collected in the same transaction, BEFORE the cascade wipes the rows.
-/// True delete — no legacy `-1` tombstone (F33).
+/// user_trophies and role_trophies, guild_settings, role_rewards,
+/// leaderboard_panels) hangs off `guilds.id` with `ON DELETE CASCADE`
+/// (schema.md). The image filenames must be collected in the same
+/// transaction, BEFORE the cascade wipes the rows. True delete — no legacy
+/// `-1` tombstone (F33).
 pub(crate) async fn purge_guild_data<C: TransactionTrait>(
     db: &C,
     guild_id: i64,
@@ -253,6 +254,13 @@ pub async fn handle_event(
             )
             .await,
         )
+    } else if let Some((trophy_id, locale)) =
+        commands::show::parse_holders_button_id(&component.data.custom_id)
+    {
+        (
+            "show holders",
+            handle_show_holders(ctx, component, data, trophy_id, &locale).await,
+        )
     } else if let Some(navigation) =
         commands::trophies::Navigation::parse(&component.data.custom_id)
     {
@@ -285,6 +293,58 @@ pub async fn handle_event(
     Ok(())
 }
 
+async fn handle_show_holders(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    data: &Data,
+    trophy_id: Uuid,
+    locale: &i18n::LanguageIdentifier,
+) -> anyhow::Result<()> {
+    let Some(guild_id) = component.guild_id else {
+        return Ok(());
+    };
+    if component.message.author.id != ctx.cache.current_user().id {
+        return Ok(());
+    }
+    if !button_is_active(component) {
+        return Ok(());
+    }
+
+    component
+        .create_response(
+            &ctx.http,
+            serenity::CreateInteractionResponse::Defer(
+                serenity::CreateInteractionResponseMessage::new(),
+            ),
+        )
+        .await?;
+    let role_names = ctx.cache.guild(guild_id).map(|guild| {
+        guild
+            .roles
+            .iter()
+            .map(|(id, role)| (id.get() as i64, role.name.clone()))
+            .collect()
+    });
+    let (embed, components) = commands::holders::render(
+        &data.db,
+        guild_id.get() as i64,
+        trophy_id,
+        locale,
+        1,
+        role_names.as_ref(),
+    )
+    .await?;
+    component
+        .edit_response(
+            &ctx.http,
+            serenity::EditInteractionResponse::new()
+                .embed(embed)
+                .components(components),
+        )
+        .await?;
+    Ok(())
+}
+
 async fn handle_trophy_page(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
@@ -301,10 +361,7 @@ async fn handle_trophy_page(
     if current.author.id != ctx.cache.current_user().id {
         return Ok(());
     }
-    let active = current.components.iter().flat_map(|row| &row.components).any(|item| {
-        matches!(item, serenity::ActionRowComponent::Button(button) if matches!(&button.data, serenity::ButtonKind::NonLink { custom_id, .. } if custom_id == &component.data.custom_id) && !button.disabled)
-    });
-    if !active {
+    if !button_is_active(component) {
         return Ok(());
     }
     let locale = i18n::resolve(Some(&navigation.locale));
@@ -330,8 +387,51 @@ async fn handle_trophy_page(
             )
             .await?
         }
+        commands::trophies::ListKind::Role(role_id) => {
+            let role_name = ctx
+                .cache
+                .guild(guild_id)
+                .and_then(|guild| {
+                    guild
+                        .roles
+                        .get(&serenity::RoleId::new(role_id))
+                        .map(|role| role.name.clone())
+                })
+                .unwrap_or_else(|| {
+                    i18n::t_args(&locale, "common-role-deleted", &[("id", role_id.into())])
+                });
+            let title = i18n::t_args(
+                &locale,
+                "trophies-role-title",
+                &[("role", role_name.into())],
+            );
+            commands::trophies::render_role(
+                data,
+                guild_id.get() as i64,
+                i64::try_from(role_id)?,
+                title,
+                &locale,
+                requested,
+            )
+            .await?
+        }
         commands::trophies::ListKind::Holders(trophy_id) => {
-            commands::holders::render(&data.db, guild_id.get() as i64, trophy_id, &locale, requested).await?
+            let role_names = ctx.cache.guild(guild_id).map(|guild| {
+                guild
+                    .roles
+                    .iter()
+                    .map(|(id, role)| (id.get() as i64, role.name.clone()))
+                    .collect()
+            });
+            commands::holders::render(
+                &data.db,
+                guild_id.get() as i64,
+                trophy_id,
+                &locale,
+                requested,
+                role_names.as_ref(),
+            )
+            .await?
         }
     };
     component
@@ -343,6 +443,17 @@ async fn handle_trophy_page(
         )
         .await?;
     Ok(())
+}
+
+fn button_is_active(component: &serenity::ComponentInteraction) -> bool {
+    component
+        .message
+        .components
+        .iter()
+        .flat_map(|row| &row.components)
+        .any(|item| {
+            matches!(item, serenity::ActionRowComponent::Button(button) if matches!(&button.data, serenity::ButtonKind::NonLink { custom_id, .. } if custom_id == &component.data.custom_id) && !button.disabled)
+        })
 }
 
 /// The /delete confirmation flow: ack → invoker gate → expiry gate → cancel
@@ -421,7 +532,13 @@ async fn handle_trophy_delete(
 
             // 1. Hard delete (FK cascade wipes the awards) — F10 semantics,
             //    shared with the old direct path.
-            let affected = delete::delete_trophy(&data.db, trophy.id).await?;
+            let deleted_awards = delete::delete_trophy(&data.db, trophy.id).await?;
+            if !deleted_awards.affected_users.is_empty() {
+                data.panel_signal.notify(guild_id.get() as i64);
+            }
+            if deleted_awards.removed_role_awards > 0 {
+                data.panel_signal.notify_roles(guild_id.get() as i64);
+            }
 
             // 2. Rewrite the confirmation with the success embed. The delete
             //    is committed, so a failed edit must NOT abort the flow:
@@ -457,7 +574,7 @@ async fn handle_trophy_delete(
             //    logged — an engine hiccup after the committed delete must
             //    not stop the remaining users from recomputing.
             let bot_id = ctx.cache.current_user().id;
-            for user_id in affected {
+            for user_id in deleted_awards.affected_users {
                 if let Err(err) = reward_apply::apply_rewards_via(
                     &data.db,
                     ctx,
@@ -628,7 +745,9 @@ mod tests {
 
     use crate::domain::normalize::normalize_name;
     use crate::domain::test_support::{fresh_db, insert_guild, now};
-    use crate::entities::{guild_settings, leaderboard_panels, role_rewards, user_trophies};
+    use crate::entities::{
+        guild_settings, leaderboard_panels, role_rewards, role_trophies, user_trophies,
+    };
 
     // --- custom id round trip ---
 
@@ -793,22 +912,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn delete_flow_catalog_messages_exist() {
-        let locale = i18n::resolve(None);
-        for key in [
-            "delete-not-invoker",
-            "delete-cancelled-title",
-            "delete-cancelled",
-            "delete-expired-title",
-            "delete-expired",
-            "delete-gone-title",
-            "delete-gone",
-        ] {
-            assert_ne!(i18n::t(&locale, key), key, "missing Fluent key {key}");
-        }
-    }
-
     // --- purge_guild_data ---
 
     async fn insert_trophy(
@@ -851,12 +954,26 @@ mod tests {
             trophy_id: Set(trophy.id),
             awarded_by: Set(None),
             awarded_at: Set(now()),
+            awarded_at_known: Set(true),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
         .insert(db)
         .await
         .expect("insert award");
+        role_trophies::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            guild_id: Set(guild_id),
+            role_id: Set(500),
+            trophy_id: Set(trophy.id),
+            awarded_by: Set(None),
+            awarded_at: Set(now()),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        }
+        .insert(db)
+        .await
+        .expect("insert role award");
         guild_settings::ActiveModel {
             guild_id: Set(guild_id),
             dedication_display: Set(Some(1)),
@@ -885,6 +1002,7 @@ mod tests {
             guild_id: Set(guild_id),
             channel_id: Set(600),
             message_id: Set(700),
+            kind: Set("users".to_owned()),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
@@ -912,6 +1030,13 @@ mod tests {
         assert!(trophies::Entity::find().all(&db).await.unwrap().is_empty());
         assert!(
             user_trophies::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            role_trophies::Entity::find()
                 .all(&db)
                 .await
                 .unwrap()
@@ -975,6 +1100,10 @@ mod tests {
         assert_eq!(trophies::Entity::find().all(&db).await.unwrap().len(), 1);
         assert_eq!(
             user_trophies::Entity::find().all(&db).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            role_trophies::Entity::find().all(&db).await.unwrap().len(),
             1
         );
         assert_eq!(

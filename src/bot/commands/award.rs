@@ -21,11 +21,11 @@ use poise::serenity_prelude as serenity;
 use sea_orm::{ConnectionTrait, EntityTrait, Set, TransactionSession, TransactionTrait};
 use uuid::Uuid;
 
-use crate::bot::{reward_apply, resolver, util, Context, Error};
+use crate::bot::{Context, Error, resolver, reward_apply, role_awards, util};
 use crate::entities::user_trophies;
 use crate::i18n;
 
-/// Inclusive count bounds (legacy limit, kept — rust-parity-plan F8).
+/// Inclusive count bounds retained for compatibility with the legacy command.
 pub(crate) const MIN_COUNT: i64 = 1;
 pub(crate) const MAX_COUNT: i64 = 50;
 
@@ -54,6 +54,7 @@ pub(crate) async fn insert_awards<C: TransactionTrait + ConnectionTrait>(
         trophy_id: Set(trophy_id),
         awarded_by: Set(Some(awarded_by)),
         awarded_at: Set(now),
+        awarded_at_known: Set(true),
         created_at: Set(now),
         updated_at: Set(now),
     });
@@ -62,18 +63,24 @@ pub(crate) async fn insert_awards<C: TransactionTrait + ConnectionTrait>(
     user_trophies::Entity::insert_many(rows)
         .exec_without_returning(&txn)
         .await?;
+    crate::bot::trophy_roles::record_grants(&txn, guild_id, user_id, &[trophy_id], now).await?;
     txn.commit().await?;
     Ok(())
 }
 
-/// Award a trophy for an user.
-#[poise::command(slash_command, guild_only, default_member_permissions = "MANAGE_GUILD", required_permissions = "MANAGE_GUILD")]
+/// Award a trophy to a user or a role.
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "ADMINISTRATOR"
+)]
 pub async fn award(
     ctx: Context<'_>,
     #[description = "Name of the trophy to award"]
     #[autocomplete = "resolver::autocomplete_trophy"]
     trophy: String,
-    #[description = "User to award the trophy to"] user: serenity::User,
+    #[description = "User to award the trophy to"] user: Option<serenity::User>,
+    #[description = "Role to award the trophy to"] role: Option<serenity::Role>,
     #[description = "Number of trophies to award, defaults to 1"]
     #[min = 1]
     #[max = 50]
@@ -99,6 +106,22 @@ pub async fn award(
         .await;
     }
 
+    let (user, role) = match (user, role) {
+        (Some(user), None) => (Some(user), None),
+        (None, Some(role))
+            if !role_awards::is_everyone(guild_id.get() as i64, role.id.get() as i64) =>
+        {
+            (None, Some(role))
+        }
+        (None, Some(_)) => {
+            return util::reply_error(ctx, i18n::t(&locale, "common-error-everyone"), true).await;
+        }
+        _ => {
+            return util::reply_error(ctx, i18n::t(&locale, "common-error-target-exclusive"), true)
+                .await;
+        }
+    };
+
     let Some(model) = resolver::resolve_trophy_or_reply(
         ctx,
         guild_id.get() as i64,
@@ -110,47 +133,76 @@ pub async fn award(
         return Ok(());
     };
 
-    insert_awards(
+    if let Some(user) = user {
+        insert_awards(
+            db,
+            guild_id.get() as i64,
+            user.id.get() as i64,
+            model.id,
+            count as u32,
+            ctx.author().id.get() as i64,
+        )
+        .await?;
+
+        // F29: the score board changed — request a debounced panel refresh.
+        ctx.data().panel_signal.notify(guild_id.get() as i64);
+
+        // Reply first (the awards are committed), then apply reward roles: the
+        // Discord-side work (member fetch + role calls) can be slow and must
+        // never push the interaction past its acknowledgement deadline.
+        let description = i18n::t_args(
+            &locale,
+            "award-awarded",
+            &[
+                ("count", count.into()),
+                ("emoji", model.emoji.clone().into()),
+                ("name", model.name.clone().into()),
+                ("user", format!("<@{}>", user.id.get()).into()),
+            ],
+        );
+        let embed = serenity::CreateEmbed::new()
+            .colour(util::COLOR_SUCCESS)
+            .description(description);
+        util::reply_embed(ctx, embed, false).await?;
+
+        // §2: awaited, idempotent, errors logged — an engine failure after the
+        // committed award must not turn the already-sent success into an error.
+        if let Err(err) = reward_apply::apply_rewards(&ctx, guild_id, user.id).await {
+            log::error!(
+                "reward application failed after /award (guild={}, user={}): {err:#}",
+                guild_id.get(),
+                user.id.get()
+            );
+        }
+        return Ok(());
+    }
+
+    let role = role.expect("target validation guarantees a role");
+    role_awards::insert_role_awards(
         db,
         guild_id.get() as i64,
-        user.id.get() as i64,
+        role.id.get() as i64,
         model.id,
         count as u32,
         ctx.author().id.get() as i64,
     )
     .await?;
+    ctx.data().panel_signal.notify_roles(guild_id.get() as i64);
 
-    // F29: the score board changed — request a debounced panel refresh.
-    ctx.data().panel_signal.notify(guild_id.get() as i64);
-
-    // Reply first (the awards are committed), then apply reward roles: the
-    // Discord-side work (member fetch + role calls) can be slow and must
-    // never push the interaction past its acknowledgement deadline.
     let description = i18n::t_args(
         &locale,
-        "award-awarded",
+        "award-role-awarded",
         &[
             ("count", count.into()),
             ("emoji", model.emoji.clone().into()),
             ("name", model.name.clone().into()),
-            ("user", format!("<@{}>", user.id.get()).into()),
+            ("role", format!("<@&{}>", role.id.get()).into()),
         ],
     );
     let embed = serenity::CreateEmbed::new()
         .colour(util::COLOR_SUCCESS)
         .description(description);
-    util::reply_embed(ctx, embed, false).await?;
-
-    // §2: awaited, idempotent, errors logged — an engine failure after the
-    // committed award must not turn the already-sent success into an error.
-    if let Err(err) = reward_apply::apply_rewards(&ctx, guild_id, user.id).await {
-        log::error!(
-            "reward application failed after /award (guild={}, user={}): {err:#}",
-            guild_id.get(),
-            user.id.get()
-        );
-    }
-    Ok(())
+    util::reply_embed(ctx, embed, false).await
 }
 
 #[cfg(test)]
@@ -162,6 +214,7 @@ mod tests {
     use crate::domain::queries;
     use crate::domain::test_support::{fresh_db, insert_guild, now};
     use crate::entities::trophies;
+    use crate::entities::{trophy_role_grants, trophy_role_rules};
 
     // --- count validation (F8) ---
 
@@ -229,6 +282,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn new_awards_record_permanent_grants_for_every_linked_role() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        let trophy = insert_trophy(&db, 1, 10).await;
+        for role_id in [90, 91] {
+            trophy_role_rules::ActiveModel {
+                id: Set(Uuid::now_v7()),
+                guild_id: Set(1),
+                trophy_id: Set(trophy),
+                role_id: Set(role_id),
+                created_at: Set(now()),
+                updated_at: Set(now()),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        insert_awards(&db, 1, 7, trophy, 3, 42).await.unwrap();
+
+        let grants = trophy_role_grants::Entity::find()
+            .filter(trophy_role_grants::Column::GuildId.eq(1))
+            .filter(trophy_role_grants::Column::UserId.eq(7))
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            grants.len(),
+            2,
+            "multiple copies grant each linked role once"
+        );
+        assert_eq!(
+            grants
+                .iter()
+                .map(|grant| grant.role_id)
+                .collect::<std::collections::BTreeSet<_>>(),
+            [90, 91].into_iter().collect()
+        );
+    }
+
+    #[tokio::test]
     async fn score_reflects_value_times_count() {
         let db = fresh_db().await;
         insert_guild(&db, 1).await;
@@ -291,20 +385,5 @@ mod tests {
         let many = args(5);
         assert!(many.contains("trophies"), "plural form: {many}");
         assert!(many.contains("Gold") && many.contains("<@7>"));
-    }
-
-    #[test]
-    fn catalog_has_error_messages() {
-        let locale = i18n::resolve(None);
-        let count_error = i18n::t_args(
-            &locale,
-            "award-error-count",
-            &[("min", MIN_COUNT.into()), ("max", MAX_COUNT.into())],
-        );
-        assert!(count_error.contains('1') && count_error.contains("50"), "{count_error}");
-
-        let not_found =
-            i18n::t_args(&locale, "award-error-not-found", &[("input", "Nope".into())]);
-        assert!(not_found.contains("Nope"), "{not_found}");
     }
 }

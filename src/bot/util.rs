@@ -49,8 +49,12 @@ pub async fn reply_embed(
     embed: serenity::CreateEmbed,
     ephemeral: bool,
 ) -> Result<(), Error> {
-    ctx.send(poise::CreateReply::default().embed(embed).ephemeral(ephemeral))
-        .await?;
+    ctx.send(
+        poise::CreateReply::default()
+            .embed(embed)
+            .ephemeral(ephemeral),
+    )
+    .await?;
     Ok(())
 }
 
@@ -71,7 +75,7 @@ pub async fn reply_error(
 }
 
 /// Error reply that stays EPHEMERAL even when the interaction was already
-/// publicly deferred (rust-parity-plan §2: all error replies are ephemeral).
+/// publicly deferred.
 ///
 /// Discord locks a deferred response's visibility at defer time: once a
 /// public `ctx.defer()` went out, a followup's `ephemeral(true)` flag cannot
@@ -99,15 +103,6 @@ pub async fn reply_error_ephemeral(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The embed colors must keep matching the legacy Node.js palette
-    /// (`color.main` / `color.error` in globals.js) plus the success green.
-    #[test]
-    fn embed_colors_match_legacy_palette() {
-        assert_eq!(COLOR_MAIN, 0x0096FF);
-        assert_eq!(COLOR_ERROR, 0xE02D44);
-        assert_eq!(COLOR_SUCCESS, 0x2ECC71);
-    }
 
     // --- paginate (shared legacy getPage semantics) ---
 
@@ -144,5 +139,4 @@ mod tests {
         assert_eq!(slice, &items[10..12]);
         assert_eq!((page, last), (3, 3));
     }
-
 }

@@ -5,9 +5,8 @@
 //! Administrator guilds, where its unhandled rejections crashed the process):
 //! - the user's score is RECOMPUTED from the database (ADR 0006), never read
 //!   from a stored counter;
-//! - the target role set comes from the pure `domain::rewards::target_roles`
-//!   plus the guild's `stack_roles` setting — ONE final set per user, so the
-//!   legacy add-then-remove ordering hazard (F22) cannot occur;
+//! - the target role set combines score rewards with permanent trophy role
+//!   grants, so score reconciliation cannot remove a trophy-granted role;
 //! - the diff against the member's current roles only ever touches configured
 //!   reward roles — unrelated roles are never removed;
 //! - every Discord call is AWAITED; hierarchy violations, managed roles and
@@ -25,13 +24,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 
 use poise::serenity_prelude as serenity;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::bot::Context;
-use crate::domain::rewards::{target_roles, StackMode};
-use crate::domain::settings::{get_setting, Setting};
 use crate::domain::queries;
-use crate::entities::role_rewards;
+use crate::domain::rewards::{StackMode, target_roles};
+use crate::domain::settings::{Setting, get_setting};
+use crate::entities::{role_rewards, trophy_role_grants};
 
 /// The role additions and removals needed to move a member onto the target
 /// reward set. Only configured reward roles ever appear in `remove`.
@@ -69,7 +68,9 @@ static APPLY_LOCKS: LazyLock<StdMutex<ApplyLockMap>> =
 /// The serialization lock for one (guild, user) pair. Two callers passing the
 /// same pair get the same lock; distinct pairs get independent locks.
 fn apply_lock(guild_id: i64, user_id: i64) -> Arc<tokio::sync::Mutex<()>> {
-    let mut map = APPLY_LOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut map = APPLY_LOCKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     map.retain(|_, weak| weak.strong_count() > 0);
     if let Some(existing) = map.get(&(guild_id, user_id)).and_then(Weak::upgrade) {
         return existing;
@@ -100,9 +101,7 @@ pub fn plan_changes(member_roles: &[i64], configured: &[i64], target: &[i64]) ->
     let remove = member_roles
         .iter()
         .copied()
-        .filter(|id| {
-            configured_set.contains(id) && !target_set.contains(id) && seen.insert(*id)
-        })
+        .filter(|id| configured_set.contains(id) && !target_set.contains(id) && seen.insert(*id))
         .collect();
 
     RolePlan { add, remove }
@@ -137,8 +136,8 @@ pub fn filter_assignable(
 
 /// DB half of the engine, kept `ConnectionTrait`-generic for tests: the
 /// user's recomputed score is turned into `(target, configured)` role-id
-/// sets. `None` when the guild has no reward roles configured (nothing to
-/// apply, nothing to remove).
+/// sets. `None` when the user has neither score rewards nor permanent trophy
+/// role grants.
 pub async fn target_for_user(
     db: &impl sea_orm::ConnectionTrait,
     guild_id: i64,
@@ -151,13 +150,28 @@ pub async fn target_for_user(
         .into_iter()
         .map(|row| (row.role_id, i64::from(row.requirement)))
         .collect();
-    if rewards.is_empty() {
+    let mut target = if rewards.is_empty() {
+        Vec::new()
+    } else {
+        let score = queries::user_score(db, guild_id, user_id).await?;
+        let stack = StackMode::from_setting(get_setting(db, guild_id, Setting::StackRoles).await?);
+        target_roles(score, &rewards, stack)
+    };
+    let permanent: Vec<i64> = trophy_role_grants::Entity::find()
+        .select_only()
+        .column(trophy_role_grants::Column::RoleId)
+        .filter(trophy_role_grants::Column::GuildId.eq(guild_id))
+        .filter(trophy_role_grants::Column::UserId.eq(user_id))
+        .distinct()
+        .into_tuple()
+        .all(db)
+        .await?;
+    if rewards.is_empty() && permanent.is_empty() {
         return Ok(None);
     }
-
-    let score = queries::user_score(db, guild_id, user_id).await?;
-    let stack = StackMode::from_setting(get_setting(db, guild_id, Setting::StackRoles).await?);
-    let target = target_roles(score, &rewards, stack);
+    target.extend(permanent);
+    target.sort_unstable();
+    target.dedup();
     let configured = rewards.into_iter().map(|(role_id, _)| role_id).collect();
     Ok(Some((target, configured)))
 }
@@ -169,7 +183,13 @@ fn role_meta_map<'a>(
     roles
         .into_iter()
         .map(|(id, role)| {
-            (id.get() as i64, RoleMeta { position: role.position, managed: role.managed })
+            (
+                id.get() as i64,
+                RoleMeta {
+                    position: role.position,
+                    managed: role.managed,
+                },
+            )
         })
         .collect()
 }
@@ -279,11 +299,45 @@ pub async fn apply_rewards_via(
     }
 
     for role_id in add {
+        if let Err(err) =
+            crate::bot::role_trophies::mark_trophy_grant_observed(db, gid, uid, role_id, true).await
+        {
+            log::error!(
+                "failed to record trophy role acquisition for role {role_id} (guild={gid}, user={uid}): {err:#}"
+            );
+        }
         if let Err(err) = member
             .add_role(cache_http.http(), serenity::RoleId::new(role_id as u64))
             .await
         {
             log::error!("failed to add reward role {role_id} to user {uid} in guild {gid}: {err}");
+            let role_is_present = guild_id
+                .member(cache_http, user_id)
+                .await
+                .is_ok_and(|current| {
+                    current
+                        .roles
+                        .iter()
+                        .any(|role| role.get() as i64 == role_id)
+                });
+            if let Err(rollback_err) =
+                crate::bot::role_trophies::mark_trophy_grant_observed(db, gid, uid, role_id, false)
+                    .await
+            {
+                log::error!(
+                    "failed to clear pending trophy role observation for role {role_id} (guild={gid}, user={uid}): {rollback_err:#}"
+                );
+            }
+            if role_is_present
+                && let Err(reconcile_err) = crate::bot::role_trophies::mark_trophy_grant_observed(
+                    db, gid, uid, role_id, true,
+                )
+                .await
+            {
+                log::error!(
+                    "failed to record confirmed trophy role {role_id} (guild={gid}, user={uid}): {reconcile_err:#}"
+                );
+            }
         }
     }
     for role_id in remove {
@@ -307,10 +361,13 @@ mod tests {
 
     use crate::domain::normalize::normalize_name;
     use crate::domain::test_support::{fresh_db, insert_guild, now};
-    use crate::entities::{trophies, user_trophies};
+    use crate::entities::{trophies, trophy_role_grants, user_trophies};
 
     fn meta(position: u16) -> RoleMeta {
-        RoleMeta { position, managed: false }
+        RoleMeta {
+            position,
+            managed: false,
+        }
     }
 
     // --- apply_lock (per-(guild, user) serialization, TOCTOU fix) ---
@@ -324,9 +381,18 @@ mod tests {
         let a2 = apply_lock(900_001, 1);
         let other_user = apply_lock(900_001, 2);
         let other_guild = apply_lock(900_002, 1);
-        assert!(Arc::ptr_eq(&a1, &a2), "same (guild, user) must share one lock");
-        assert!(!Arc::ptr_eq(&a1, &other_user), "different users must not share a lock");
-        assert!(!Arc::ptr_eq(&a1, &other_guild), "different guilds must not share a lock");
+        assert!(
+            Arc::ptr_eq(&a1, &a2),
+            "same (guild, user) must share one lock"
+        );
+        assert!(
+            !Arc::ptr_eq(&a1, &other_user),
+            "different users must not share a lock"
+        );
+        assert!(
+            !Arc::ptr_eq(&a1, &other_guild),
+            "different guilds must not share a lock"
+        );
     }
 
     #[tokio::test]
@@ -336,10 +402,14 @@ mod tests {
         drop(first);
         // A fresh lookup prunes the dead entry and mints a new lock.
         let second = apply_lock(900_010, 7);
-        assert!(weak.upgrade().is_none(), "dropped lock must not be resurrected");
+        assert!(
+            weak.upgrade().is_none(),
+            "dropped lock must not be resurrected"
+        );
         let map = APPLY_LOCKS.lock().unwrap();
         assert!(
-            map.get(&(900_010, 7)).is_some_and(|w| w.strong_count() == 1),
+            map.get(&(900_010, 7))
+                .is_some_and(|w| w.strong_count() == 1),
             "registry must hold exactly the live lock"
         );
         drop(map);
@@ -371,7 +441,11 @@ mod tests {
         for handle in handles {
             handle.await.expect("task");
         }
-        assert_eq!(overlaps.load(Ordering::SeqCst), 0, "critical sections overlapped");
+        assert_eq!(
+            overlaps.load(Ordering::SeqCst),
+            0,
+            "critical sections overlapped"
+        );
     }
 
     /// The confirmed TOCTOU scenario: `/award` +100 and `/revoke` -100 race
@@ -435,7 +509,10 @@ mod tests {
     #[test]
     fn never_removes_roles_outside_the_configured_reward_set() {
         let plan = plan_changes(&[99, 42], &[10], &[]);
-        assert!(plan.remove.is_empty(), "unrelated roles must not be touched: {plan:?}");
+        assert!(
+            plan.remove.is_empty(),
+            "unrelated roles must not be touched: {plan:?}"
+        );
     }
 
     #[test]
@@ -465,10 +542,16 @@ mod tests {
     #[test]
     fn filter_skips_roles_at_or_above_bot_managed_and_deleted() {
         let roles = HashMap::from([
-            (1, meta(2)),                                  // below bot: ok
-            (2, meta(5)),                                  // equal: skipped
-            (3, meta(9)),                                  // above: skipped
-            (4, RoleMeta { position: 1, managed: true }), // managed: skipped
+            (1, meta(2)), // below bot: ok
+            (2, meta(5)), // equal: skipped
+            (3, meta(9)), // above: skipped
+            (
+                4,
+                RoleMeta {
+                    position: 1,
+                    managed: true,
+                },
+            ), // managed: skipped
         ]);
         let (ok, skipped) = filter_assignable(&[1, 2, 3, 4, 5], &roles, 5);
         assert_eq!(ok, vec![1]);
@@ -525,6 +608,7 @@ mod tests {
             trophy_id: Set(trophy_id),
             awarded_by: Set(None),
             awarded_at: Set(now()),
+            awarded_at_known: Set(true),
             created_at: Set(now()),
             updated_at: Set(now()),
         }
@@ -538,6 +622,31 @@ mod tests {
         let db = fresh_db().await;
         insert_guild(&db, 1).await;
         assert_eq!(target_for_user(&db, 1, 7).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn permanent_trophy_roles_are_targets_without_score_rewards() {
+        let db = fresh_db().await;
+        insert_guild(&db, 1).await;
+        for (role_id, trophy_id) in [(77, Uuid::now_v7()), (78, Uuid::now_v7())] {
+            trophy_role_grants::ActiveModel {
+                guild_id: Set(1),
+                user_id: Set(7),
+                role_id: Set(role_id),
+                trophy_id: Set(trophy_id),
+                granted_at: Set(now()),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        let (target, score_managed) = target_for_user(&db, 1, 7).await.unwrap().unwrap();
+        assert_eq!(target, vec![77, 78]);
+        assert!(score_managed.is_empty());
+        let plan = plan_changes(&[], &score_managed, &target);
+        assert_eq!(plan.add, vec![77, 78]);
+        assert!(plan.remove.is_empty());
     }
 
     #[tokio::test]

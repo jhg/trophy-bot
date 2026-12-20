@@ -15,15 +15,39 @@ use sha2::{Digest, Sha256};
 
 use crate::bot::images;
 use crate::entities::{
-    bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, role_trophy_observations,
-    role_trophy_rules, trophies, user_trophies,
+    bot_stats, guild_settings, guilds, leaderboard_panels, role_rewards, role_trophies,
+    role_trophy_observations, role_trophy_rules, trophies, trophy_role_grants, trophy_role_rules,
+    user_trophies,
 };
 use crate::migrations::Migrator;
 
 const FORMAT: &str = "trophy-bot-backup";
 const FORMAT_VERSION: u32 = 1;
 const PAGE: u64 = 500;
-const TABLES: [&str; 9] = [
+const TABLES: [&str; 12] = [
+    "guilds",
+    "trophies",
+    "user_trophies",
+    "role_trophies",
+    "guild_settings",
+    "role_rewards",
+    "role_trophy_rules",
+    "role_trophy_observations",
+    "trophy_role_rules",
+    "trophy_role_grants",
+    "leaderboard_panels",
+    "bot_stats",
+];
+const PRE_ROLE_TROPHY_TABLES: [&str; 7] = [
+    "guilds",
+    "trophies",
+    "user_trophies",
+    "guild_settings",
+    "role_rewards",
+    "leaderboard_panels",
+    "bot_stats",
+];
+const PRE_TROPHY_ROLE_TABLES: [&str; 9] = [
     "guilds",
     "trophies",
     "user_trophies",
@@ -34,15 +58,25 @@ const TABLES: [&str; 9] = [
     "leaderboard_panels",
     "bot_stats",
 ];
-const OLD_TABLES: [&str; 7] = [
+const PRE_ROLE_AWARD_TABLES: [&str; 11] = [
     "guilds",
     "trophies",
     "user_trophies",
     "guild_settings",
     "role_rewards",
+    "role_trophy_rules",
+    "role_trophy_observations",
+    "trophy_role_rules",
+    "trophy_role_grants",
     "leaderboard_panels",
     "bot_stats",
 ];
+const SCHEMA_INITIAL: &str = "m20260708_000001_initial_schema";
+const SCHEMA_ROLE_TROPHY: &str = "m20261130_000001_role_trophies";
+const SCHEMA_TROPHY_METADATA: &str = "m20261130_000002_trophy_metadata";
+const SCHEMA_TROPHY_ROLE: &str = "m20261130_000003_trophy_roles";
+const SCHEMA_ROLE_AWARD: &str = "m20261208_000001_award_trophies_to_roles";
+const SCHEMA_PANEL_KIND: &str = "m20261208_000002_leaderboard_panel_kind";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ItemMeta {
@@ -99,14 +133,6 @@ fn schema_version() -> Result<String> {
         .name()
         .to_owned())
 }
-fn old_schema_version() -> Result<String> {
-    Ok(Migrator::migrations()
-        .first()
-        .context("no migrations registered")?
-        .name()
-        .to_owned())
-}
-
 /// A bounded reader: each call fetches at most one database page.
 struct PagedReader<'a> {
     next: Box<dyn FnMut() -> Result<Option<Vec<u8>>> + 'a>,
@@ -217,10 +243,13 @@ pub async fn backup(db: &DatabaseConnection, path: &Path) -> Result<()> {
     measure!(guilds::Entity, "guilds");
     measure!(trophies::Entity, "trophies");
     measure!(user_trophies::Entity, "user_trophies");
+    measure!(role_trophies::Entity, "role_trophies");
     measure!(guild_settings::Entity, "guild_settings");
     measure!(role_rewards::Entity, "role_rewards");
     measure!(role_trophy_rules::Entity, "role_trophy_rules");
     measure!(role_trophy_observations::Entity, "role_trophy_observations");
+    measure!(trophy_role_rules::Entity, "trophy_role_rules");
+    measure!(trophy_role_grants::Entity, "trophy_role_grants");
     measure!(leaderboard_panels::Entity, "leaderboard_panels");
     measure!(bot_stats::Entity, "bot_stats");
 
@@ -305,10 +334,13 @@ pub async fn backup(db: &DatabaseConnection, path: &Path) -> Result<()> {
         write_table!(guilds::Entity, "guilds");
         write_table!(trophies::Entity, "trophies");
         write_table!(user_trophies::Entity, "user_trophies");
+        write_table!(role_trophies::Entity, "role_trophies");
         write_table!(guild_settings::Entity, "guild_settings");
         write_table!(role_rewards::Entity, "role_rewards");
         write_table!(role_trophy_rules::Entity, "role_trophy_rules");
         write_table!(role_trophy_observations::Entity, "role_trophy_observations");
+        write_table!(trophy_role_rules::Entity, "trophy_role_rules");
+        write_table!(trophy_role_grants::Entity, "trophy_role_grants");
         write_table!(leaderboard_panels::Entity, "leaderboard_panels");
         write_table!(bot_stats::Entity, "bot_stats");
         for (name, meta) in &manifest.images {
@@ -418,12 +450,15 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
     let mut trophy_guilds = BTreeMap::new();
     let mut trophy_names = BTreeSet::new();
     let mut award_ids = BTreeSet::new();
+    let mut role_award_ids = BTreeSet::new();
     let mut settings_guilds = BTreeSet::new();
     let mut reward_ids = BTreeSet::new();
     let mut reward_roles = BTreeSet::new();
     let mut rule_ids = BTreeSet::new();
     let mut rule_links = BTreeSet::new();
     let mut observation_links = BTreeSet::new();
+    let mut trophy_role_links = BTreeSet::new();
+    let mut trophy_role_grants_seen = BTreeSet::new();
     let mut panel_guilds = BTreeSet::new();
     let mut stat_ids = BTreeSet::new();
     let mut stat_names = BTreeSet::new();
@@ -448,14 +483,21 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                 m.format == FORMAT && m.format_version == FORMAT_VERSION,
                 "unsupported backup format"
             );
+            let migrations = Migrator::migrations();
             ensure!(
-                m.schema_version == schema_version()? || m.schema_version == old_schema_version()?,
+                migrations
+                    .iter()
+                    .any(|migration| migration.name() == m.schema_version),
                 "unsupported backup schema version: {}",
                 m.schema_version
             );
-            if m.schema_version == old_schema_version()? {
-                expected_tables = &OLD_TABLES;
-            }
+            expected_tables = match m.schema_version.as_str() {
+                SCHEMA_INITIAL => &PRE_ROLE_TROPHY_TABLES,
+                SCHEMA_ROLE_TROPHY | SCHEMA_TROPHY_METADATA => &PRE_TROPHY_ROLE_TABLES,
+                SCHEMA_TROPHY_ROLE => &PRE_ROLE_AWARD_TABLES,
+                SCHEMA_ROLE_AWARD | SCHEMA_PANEL_KIND => &TABLES,
+                other => bail!("unsupported backup schema version: {other}"),
+            };
             ensure!(
                 m.tables.len() == expected_tables.len()
                     && expected_tables.iter().all(|t| m.tables.contains_key(*t)),
@@ -520,6 +562,19 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                         ensure!(award_ids.insert(model.id), "duplicate award id");
                         Ok(())
                     })?,
+                    "role_trophies" => table_lines(&mut entry, |row| {
+                        let model: role_trophies::Model = serde_json::from_slice(row)?;
+                        ensure!(
+                            guild_ids.contains(&model.guild_id),
+                            "role award references missing guild"
+                        );
+                        ensure!(
+                            trophy_guilds.get(&model.trophy_id) == Some(&model.guild_id),
+                            "role award references missing or cross-guild trophy"
+                        );
+                        ensure!(role_award_ids.insert(model.id), "duplicate role award id");
+                        Ok(())
+                    })?,
                     "guild_settings" => table_lines(&mut entry, |row| {
                         let model: guild_settings::Model = serde_json::from_slice(row)?;
                         ensure!(
@@ -563,6 +618,34 @@ fn preflight(path: &Path) -> Result<CheckedArchive> {
                             rule_ids.contains(&model.rule_id)
                                 && observation_links.insert((model.rule_id, model.user_id)),
                             "invalid or duplicate role trophy observation"
+                        );
+                        Ok(())
+                    })?,
+                    "trophy_role_rules" => table_lines(&mut entry, |row| {
+                        let model: trophy_role_rules::Model = serde_json::from_slice(row)?;
+                        ensure!(
+                            guild_ids.contains(&model.guild_id)
+                                && trophy_guilds.get(&model.trophy_id) == Some(&model.guild_id)
+                                && trophy_role_links.insert((
+                                    model.guild_id,
+                                    model.trophy_id,
+                                    model.role_id
+                                )),
+                            "invalid or duplicate trophy role rule"
+                        );
+                        Ok(())
+                    })?,
+                    "trophy_role_grants" => table_lines(&mut entry, |row| {
+                        let model: trophy_role_grants::Model = serde_json::from_slice(row)?;
+                        ensure!(
+                            guild_ids.contains(&model.guild_id)
+                                && trophy_role_grants_seen.insert((
+                                    model.guild_id,
+                                    model.user_id,
+                                    model.role_id,
+                                    model.trophy_id
+                                )),
+                            "invalid or duplicate permanent trophy role grant"
                         );
                         Ok(())
                     })?,
@@ -791,18 +874,21 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
         empty!(guilds::Entity);
         empty!(trophies::Entity);
         empty!(user_trophies::Entity);
+        empty!(role_trophies::Entity);
         empty!(guild_settings::Entity);
         empty!(role_rewards::Entity);
         empty!(role_trophy_rules::Entity);
         empty!(role_trophy_observations::Entity);
+        empty!(trophy_role_rules::Entity);
+        empty!(trophy_role_grants::Entity);
         empty!(leaderboard_panels::Entity);
         empty!(bot_stats::Entity);
         if let Some(env) = &restored_env {
             write_env(env)?;
         }
     }
-    // The currently supported backup has the same schema as the current binary.
-    // Future versions will select a migration prefix here using schema_version.
+    // Older backups restore with their own table set; the table list is
+    // selected from the manifest schema version during preflight.
     if images_dir.exists() && opts.replace {
         fs::remove_dir_all(images_dir)?;
     }
@@ -883,6 +969,9 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
                 "user_trophies" => {
                     import_table!(user_trophies::Entity, user_trophies::Model, |m| m)
                 }
+                "role_trophies" => {
+                    import_table!(role_trophies::Entity, role_trophies::Model, |m| m)
+                }
                 "guild_settings" => {
                     import_table!(guild_settings::Entity, guild_settings::Model, |m| m)
                 }
@@ -895,6 +984,12 @@ pub async fn restore(current_url: &str, path: &Path, opts: RestoreOptions) -> Re
                     role_trophy_observations::Model,
                     |m| m
                 ),
+                "trophy_role_rules" => {
+                    import_table!(trophy_role_rules::Entity, trophy_role_rules::Model, |m| m)
+                }
+                "trophy_role_grants" => {
+                    import_table!(trophy_role_grants::Entity, trophy_role_grants::Model, |m| m)
+                }
                 "leaderboard_panels" => {
                     import_table!(leaderboard_panels::Entity, leaderboard_panels::Model, |m| m)
                 }

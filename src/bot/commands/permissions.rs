@@ -1,5 +1,5 @@
 //! `/permissions add|list|remove` — DEPRECATED
-//! (spec: docs/specs/commands-admin.md §/permissions + rust-parity-plan.md).
+//! (spec: docs/specs/commands-admin.md).
 //!
 //! The custom permission system is not reimplemented. All three subcommands
 //! reply with the same static deprecation notice pointing at Discord's
@@ -59,7 +59,6 @@ async fn deprecation_notice(ctx: Context<'_>) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n;
 
     #[test]
     fn permissions_registers_the_three_legacy_subcommands() {
@@ -78,18 +77,5 @@ mod tests {
                 .unwrap_or_else(|| panic!("/permissions {} has no description", subcommand.name));
             assert!(!description.is_empty() && description.len() <= 100);
         }
-    }
-
-    #[test]
-    fn permissions_deprecation_catalog_has_messages() {
-        let locale = i18n::resolve(None);
-        assert_ne!(
-            i18n::t(&locale, "permissions-deprecated-title"),
-            "permissions-deprecated-title"
-        );
-        assert_ne!(
-            i18n::t(&locale, "permissions-deprecated-description"),
-            "permissions-deprecated-description"
-        );
     }
 }

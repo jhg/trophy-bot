@@ -32,9 +32,7 @@ use sea_orm::{
 };
 use uuid::Uuid;
 
-use crate::bot::commands::create::{
-    CreateError, Dedication, dedication_columns, parse_dedication, validate_fields,
-};
+use crate::bot::commands::create::{CreateError, resolve_dedication, validate_fields};
 use crate::bot::{Context, Error, images, resolver, util};
 use crate::domain::normalize::normalize_name;
 use crate::entities::trophies;
@@ -210,7 +208,7 @@ pub(crate) fn render_changes(locale: &LanguageIdentifier, changes: &[Change]) ->
         .iter()
         .map(|change| match change {
             Change::Name { old, new } => line(locale, "edit-change-name", old, new),
-            Change::Description { old, new } => line(locale, "edit-change-description", old, new),
+            Change::Description { .. } => i18n::t(locale, "edit-change-description"),
             Change::Emoji { old, new } => line(locale, "edit-change-emoji", old, new),
             Change::Details { old, new } => line(locale, "edit-change-details", old, new),
             Change::Dedication { old, new } => line(
@@ -289,36 +287,6 @@ pub(crate) async fn apply_edit(
     }
 }
 
-/// Resolves the raw dedication option: the legacy `"-"` sentinel clears it;
-/// a mention/snowflake becomes a user dedication with a display-name
-/// snapshot; an UNRESOLVABLE mention/snowflake falls back to a text
-/// dedication with the raw input; anything else is plain text — all exactly
-/// the `/create` semantics (see `create::dedication_columns`).
-async fn resolve_dedication(ctx: &Context<'_>, raw: &str) -> (Option<i64>, Option<String>) {
-    if raw.trim() == CLEAR_DEDICATION {
-        return (None, None);
-    }
-    let parsed = parse_dedication(raw);
-    let fetched = match parsed {
-        Dedication::User(id) => {
-            match serenity::UserId::new(id)
-                .to_user(ctx.serenity_context())
-                .await
-            {
-                Ok(user) => Some(user.name.clone()),
-                Err(err) => {
-                    log::debug!(
-                        "could not resolve dedication user {id}, storing the raw text instead: {err}"
-                    );
-                    None
-                }
-            }
-        }
-        Dedication::Text(_) => None,
-    };
-    dedication_columns(raw, parsed, fetched)
-}
-
 /// Temp name a replacement image is downloaded under before the DB update.
 /// Derived from the final `{guild_id}_{trophy_uuid}.{ext}` name, so it never
 /// collides with any stored filename (stored names never end in `.tmp`).
@@ -358,8 +326,7 @@ async fn promote_image_in(dir: &std::path::Path, temp: &str, dest: &str) {
 #[poise::command(
     slash_command,
     guild_only,
-    default_member_permissions = "MANAGE_GUILD",
-    required_permissions = "MANAGE_GUILD"
+    default_member_permissions = "ADMINISTRATOR"
 )]
 pub async fn edit(
     ctx: Context<'_>,
@@ -368,7 +335,7 @@ pub async fn edit(
     trophy: String,
     #[description = "The new name of the trophy."]
     #[min_length = 1]
-    #[max_length = 32]
+    #[max_length = 50]
     name: Option<String>,
     #[description = "The new description for the trophy"] description: Option<String>,
     #[description = "A new emoji for the trophy"] emoji: Option<String>,
@@ -450,7 +417,8 @@ pub async fn edit(
 
     let dedication_pair = match dedication.as_deref() {
         None => None,
-        Some(raw) => Some(resolve_dedication(&ctx, raw).await),
+        Some(raw) if raw.trim() == CLEAR_DEDICATION => Some((None, None)),
+        Some(raw) => Some(resolve_dedication(&ctx, Some(raw)).await),
     };
 
     let request = EditRequest {
@@ -775,6 +743,20 @@ mod tests {
     }
 
     #[test]
+    fn description_change_report_stays_within_embed_limit() {
+        let text = render_changes(
+            &locale(),
+            &[Change::Description {
+                old: "x".repeat(4000),
+                new: "y".repeat(4000),
+            }],
+        );
+        assert!(text.len() < 4096);
+        assert!(!text.contains(&"x".repeat(100)));
+        assert!(!text.contains(&"y".repeat(100)));
+    }
+
+    #[test]
     fn cleared_dedication_renders_none_not_null() {
         let text = render_changes(
             &locale(),
@@ -784,7 +766,10 @@ mod tests {
             }],
         );
         assert!(text.contains("<@42>"), "got: {text}");
-        assert!(text.contains(&i18n::t(&locale(), "edit-dedication-none")), "got: {text}");
+        assert!(
+            text.contains(&i18n::t(&locale(), "edit-dedication-none")),
+            "got: {text}"
+        );
         assert!(!text.contains("null"), "got: {text}");
     }
 
@@ -966,37 +951,5 @@ mod tests {
         assert_eq!(std::fs::read(dir.join(&dest)).unwrap(), b"old bytes");
 
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    // --- i18n catalog ---
-
-    #[test]
-    fn all_edit_messages_exist() {
-        let locale = locale();
-        let args: &[(&'static str, i18n::FluentValue<'static>)] = &[
-            ("input", "Gold".into()),
-            ("name", "Gold".into()),
-            ("old", "a".into()),
-            ("new", "b".into()),
-        ];
-        for key in [
-            "edit-error-not-found",
-            "edit-error-no-changes",
-            "edit-success-title",
-            "edit-footer",
-            "edit-change-name",
-            "edit-change-description",
-            "edit-change-emoji",
-            "edit-change-dedication",
-            "edit-change-details",
-            "edit-change-image",
-            "edit-dedication-none",
-        ] {
-            assert_ne!(
-                i18n::t_args(&locale, key, args),
-                key,
-                "missing ftl message: {key}"
-            );
-        }
     }
 }

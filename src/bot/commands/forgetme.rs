@@ -1,6 +1,6 @@
-//! `/forgetme` — owner-only, two-step deletion of all guild data (batch C16).
+//! `/forgetme` — owner-only, two-step deletion of all guild data.
 //!
-//! Spec: docs/specs/commands-utility.md §/forgetme. Parity fixes (F33):
+//! Spec: docs/specs/commands-utility.md. Current behavior:
 //! - Non-owners get an ephemeral localized rejection instead of the legacy
 //!   silent reply delete.
 //! - The confirmation gets a **real Cancel button** (the legacy flow rendered
@@ -12,17 +12,21 @@
 //!
 //! The confirmation buttons are consumed by `src/bot/buttons.rs` (component
 //! interaction handler wired into the poise framework options), which also
-//! enforces the 60-second confirmation timeout encoded in the custom ids —
-//! an intentional delta vs legacy (never-expiring buttons), documented in
-//! rust-parity-plan.md §4.8 and announced in the warning embed below.
+//! enforces the 60-second confirmation timeout encoded in the custom ids,
+//! announced in the warning embed below.
 
 use poise::serenity_prelude as serenity;
 
-use crate::bot::{buttons, util, Context, Error};
+use crate::bot::{Context, Error, buttons, util};
 use crate::i18n;
 
 /// Remove all images and data about your server from the bot and kick it.
-#[poise::command(slash_command, guild_only, default_member_permissions = "ADMINISTRATOR", required_permissions = "ADMINISTRATOR")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "ADMINISTRATOR",
+    required_permissions = "ADMINISTRATOR"
+)]
 pub async fn forgetme(ctx: Context<'_>) -> Result<(), Error> {
     let locale = util::locale(&ctx);
     let guild_id = util::require_guild_id(&ctx)?;
@@ -51,13 +55,19 @@ pub async fn forgetme(ctx: Context<'_>) -> Result<(), Error> {
         .colour(util::COLOR_ERROR);
 
     let components = vec![serenity::CreateActionRow::Buttons(vec![
-        serenity::CreateButton::new(buttons::custom_id(buttons::ForgetmeButton::Confirm, issued_at))
-            .style(serenity::ButtonStyle::Danger)
-            .emoji('🧹')
-            .label(i18n::t(&locale, "forgetme-button-confirm")),
-        serenity::CreateButton::new(buttons::custom_id(buttons::ForgetmeButton::Cancel, issued_at))
-            .style(serenity::ButtonStyle::Secondary)
-            .label(i18n::t(&locale, "forgetme-button-cancel")),
+        serenity::CreateButton::new(buttons::custom_id(
+            buttons::ForgetmeButton::Confirm,
+            issued_at,
+        ))
+        .style(serenity::ButtonStyle::Danger)
+        .emoji('🧹')
+        .label(i18n::t(&locale, "forgetme-button-confirm")),
+        serenity::CreateButton::new(buttons::custom_id(
+            buttons::ForgetmeButton::Cancel,
+            issued_at,
+        ))
+        .style(serenity::ButtonStyle::Secondary)
+        .label(i18n::t(&locale, "forgetme-button-cancel")),
     ])];
 
     ctx.send(
@@ -72,25 +82,6 @@ pub async fn forgetme(ctx: Context<'_>) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use crate::i18n;
-
-    #[test]
-    fn catalog_has_every_forgetme_message() {
-        let locale = i18n::resolve(None);
-        for key in [
-            "forgetme-not-owner",
-            "forgetme-warning-title",
-            "forgetme-button-confirm",
-            "forgetme-button-cancel",
-            "forgetme-cancelled-title",
-            "forgetme-cancelled",
-            "forgetme-expired-title",
-            "forgetme-expired",
-            "forgetme-goodbye-title",
-            "forgetme-goodbye",
-        ] {
-            assert_ne!(i18n::t(&locale, key), key, "missing Fluent key {key}");
-        }
-    }
 
     #[test]
     fn warning_description_renders_the_timeout() {

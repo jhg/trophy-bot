@@ -10,9 +10,15 @@ pub struct Model {
     pub guild_id: i64,
     pub channel_id: i64,
     pub message_id: i64,
+    #[serde(default = "default_kind")]
+    pub kind: String,
     pub created_at: DateTime,
     /// Doubles as "last successful render" for the F32 reconciliation sweep.
     pub updated_at: DateTime,
+}
+
+fn default_kind() -> String {
+    "users".to_owned()
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

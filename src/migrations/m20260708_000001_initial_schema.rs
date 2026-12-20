@@ -117,12 +117,7 @@ async fn create_trophies(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
                             .not_null()
                             .default("No details provided."),
                     )
-                    .col(
-                        ColumnDef::new("signed")
-                            .boolean()
-                            .not_null()
-                            .default(false),
-                    )
+                    .col(ColumnDef::new("signed").boolean().not_null().default(false))
                     .foreign_key(&mut guild_fk("trophies")),
             )
             .to_owned(),

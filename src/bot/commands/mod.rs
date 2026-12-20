@@ -30,7 +30,8 @@ pub(crate) mod revoke;
 pub(crate) mod rewards;
 mod role_trophies;
 mod settings;
-mod show;
+pub(crate) mod show;
+mod trophy_roles;
 // `pub(crate)` so the framework's `post_command` hook (src/bot/mod.rs) can
 // reach `stats::record_successful_run` for the success-only run counters.
 pub(crate) mod stats;
@@ -71,6 +72,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         settings::settings(),
         rewards::rewards(),
         role_trophies::role_trophies(),
+        trophy_roles::trophy_roles(),
         panel::panel(),
         export::export(),
     ]
@@ -92,9 +94,9 @@ mod tests {
     }
 
     #[test]
-    fn registers_all_26_commands() {
+    fn registers_all_27_commands() {
         let commands = all();
-        assert_eq!(commands.len(), 26);
+        assert_eq!(commands.len(), 27);
 
         let expected = [
             "ping",
@@ -121,6 +123,7 @@ mod tests {
             "settings",
             "rewards",
             "role-trophies",
+            "trophy-roles",
             "panel",
             "export",
         ];
@@ -149,11 +152,51 @@ mod tests {
     }
 
     #[test]
-    fn management_commands_require_manage_guild() {
+    fn award_revoke_and_clear_accept_user_or_role_targets() {
+        let payload = poise::builtins::create_application_commands(&all());
+        let commands = serde_json::to_value(payload).expect("serialize Discord commands");
+        let options = |name: &str| {
+            commands
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|command| command["name"] == name)
+                .expect("command in payload")["options"]
+                .as_array()
+                .expect("command options")
+                .clone()
+        };
+
+        let award = options("award");
+        assert_eq!(award[1]["name"], "user");
+        assert_eq!(award[1]["required"], false);
+        assert_eq!(award[2]["name"], "role");
+        assert_eq!(award[2]["type"], 8);
+
+        let revoke = options("revoke");
+        assert_eq!(revoke[1]["name"], "user");
+        assert_eq!(revoke[1]["required"], false);
+        assert_eq!(revoke[2]["name"], "role");
+        assert_eq!(revoke[2]["autocomplete"], true);
+
+        let clear = options("clear");
+        assert_eq!(clear[0]["name"], "user");
+        assert_eq!(clear[0]["required"], false);
+        assert_eq!(clear[1]["name"], "role");
+        assert_eq!(clear[1]["autocomplete"], true);
+
+        let leaderboard = options("leaderboard");
+        assert_eq!(leaderboard[0]["name"], "page");
+        assert_eq!(leaderboard[1]["name"], "kind");
+        let choices = leaderboard[1]["choices"].as_array().expect("kind choices");
+        assert_eq!(choices[0]["name"], "Users");
+        assert_eq!(choices[1]["name"], "Roles");
+    }
+
+    #[test]
+    fn delegable_management_commands_default_to_admin_without_runtime_gate() {
         let commands = all();
         for name in [
-            "imsafe",
-            "permissions",
             "create",
             "edit",
             "delete",
@@ -163,23 +206,35 @@ mod tests {
             "details",
             "settings",
             "rewards",
+            "role-trophies",
+            "trophy-roles",
             "panel",
         ] {
             let command = &commands[find(&commands, name)];
             assert_eq!(
                 command.default_member_permissions,
-                Permissions::MANAGE_GUILD,
-                "/{name} must default to Manage Guild"
+                Permissions::ADMINISTRATOR,
+                "/{name} must default to Administrator"
             );
-            // rust-parity-plan §2: permissions are checked at registration
-            // AND defensively at runtime. Poise applies a parent command's
-            // `required_permissions` to its subcommands too, so setting it
-            // on the top-level command covers `/rewards add` etc.
             assert_eq!(
                 command.required_permissions,
-                Permissions::MANAGE_GUILD,
-                "/{name} must require Manage Guild at runtime"
+                Permissions::empty(),
+                "/{name} must allow Discord Integration overrides at runtime"
             );
+            assert!(command.guild_only, "/{name} must be guild-only");
+        }
+    }
+
+    #[test]
+    fn compatibility_notices_still_require_manage_guild() {
+        let commands = all();
+        for name in ["imsafe", "permissions"] {
+            let command = &commands[find(&commands, name)];
+            assert_eq!(
+                command.default_member_permissions,
+                Permissions::MANAGE_GUILD
+            );
+            assert_eq!(command.required_permissions, Permissions::MANAGE_GUILD);
             assert!(command.guild_only, "/{name} must be guild-only");
         }
     }
@@ -204,17 +259,93 @@ mod tests {
     }
 
     #[test]
-    fn user_facing_commands_are_guild_only_without_default_permissions() {
+    fn public_commands_have_no_default_or_runtime_permission_gate() {
         let commands = all();
-        for name in ["show", "trophies", "leaderboard"] {
+        for name in [
+            "show",
+            "trophies",
+            "holders",
+            "leaderboard",
+            "about",
+            "help",
+            "invite",
+            "ping",
+            "stats",
+            "suggest",
+            "support",
+        ] {
             let command = &commands[find(&commands, name)];
-            assert_eq!(command.default_member_permissions, Permissions::empty());
+            assert_eq!(
+                command.default_member_permissions,
+                Permissions::empty(),
+                "/{name} must be public by default"
+            );
             assert_eq!(
                 command.required_permissions,
                 Permissions::empty(),
                 "/{name} must not demand runtime permissions"
             );
-            assert!(command.guild_only, "/{name} must be guild-only");
+        }
+    }
+
+    #[test]
+    fn permission_defaults_are_present_in_discord_registration_payload() {
+        let payload = poise::builtins::create_application_commands(&all());
+        let commands = serde_json::to_value(payload).expect("serialize Discord commands");
+        let commands = commands.as_array().expect("command array");
+        let find_payload = |name: &str| {
+            commands
+                .iter()
+                .find(|command| command["name"] == name)
+                .unwrap_or_else(|| panic!("/{name} in Discord payload"))
+        };
+
+        for name in [
+            "create",
+            "edit",
+            "delete",
+            "award",
+            "revoke",
+            "clear",
+            "details",
+            "settings",
+            "rewards",
+            "role-trophies",
+            "trophy-roles",
+            "panel",
+            "export",
+            "forgetme",
+        ] {
+            assert_eq!(
+                find_payload(name)["default_member_permissions"],
+                Permissions::ADMINISTRATOR.bits().to_string(),
+                "/{name} permission default must be registered with Discord"
+            );
+        }
+        for name in ["imsafe", "permissions"] {
+            assert_eq!(
+                find_payload(name)["default_member_permissions"],
+                Permissions::MANAGE_GUILD.bits().to_string(),
+                "/{name} compatibility permission default must remain registered"
+            );
+        }
+        for name in [
+            "show",
+            "trophies",
+            "holders",
+            "leaderboard",
+            "about",
+            "help",
+            "invite",
+            "ping",
+            "stats",
+            "suggest",
+            "support",
+        ] {
+            assert!(
+                find_payload(name)["default_member_permissions"].is_null(),
+                "/{name} must omit a restrictive Discord permission default"
+            );
         }
     }
 

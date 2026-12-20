@@ -7,7 +7,7 @@ edit-footer = Trophy: { $name }
 
 # Change-report lines (F37: only real changes are listed).
 edit-change-name = **Name:** { $old } → { $new }
-edit-change-description = **Description:** { $old } → { $new }
+edit-change-description = **Description:** updated
 edit-change-emoji = **Emoji:** { $old } → { $new }
 edit-change-dedication = **Dedication:** { $old } → { $new }
 edit-change-details = **Details:** { $old } → { $new }

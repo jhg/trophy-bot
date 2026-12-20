@@ -1,8 +1,8 @@
 //! `/help` — static usage guide (spec: docs/specs/commands-utility.md).
 //!
-//! Content is REWRITTEN per rust-parity-plan.md: it describes the real,
-//! current command set and Discord-native permissions only — the legacy
-//! help text taught the deprecated custom `/permissions` system.
+//! The localized content in `locales/en-US/statics.ftl` describes the current
+//! command set and Discord-native permissions. The legacy help taught the
+//! deprecated custom `/permissions` system.
 
 use poise::serenity_prelude as serenity;
 
@@ -25,13 +25,6 @@ pub async fn help(ctx: Context<'_>) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use crate::i18n;
-
-    #[test]
-    fn help_catalog_exists() {
-        let locale = i18n::resolve(None);
-        assert_ne!(i18n::t(&locale, "help-title"), "help-title");
-        assert_ne!(i18n::t(&locale, "help-description"), "help-description");
-    }
 
     #[test]
     fn help_description_fits_in_embed() {

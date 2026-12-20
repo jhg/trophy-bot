@@ -7,7 +7,7 @@ help-title = How to trophies 101
 help-description =
     Create custom trophies, award them to members and climb the leaderboard!
 
-    🏆 **Trophy management** (requires Manage Server)
+    🏆 **Trophy management** (Administrator by default; configurable per command in Integrations)
     • `/create` — create a new trophy for your server
     • `/edit` — edit an existing trophy
     • `/delete` — delete a trophy
@@ -22,14 +22,16 @@ help-description =
     • `/trophies user | guild` — list a member's or the server's trophies
     • `/leaderboard` — ranking of members by score
 
-    ⚙️ **Server setup** (requires Manage Server)
+    ⚙️ **Server setup** (Administrator by default; configurable per command in Integrations)
     • `/settings` — configure the bot for this server
     • `/rewards` — automatic role rewards based on score
     • `/role-trophies` — automatically award trophies based on member roles
+    • `/trophy-roles` — automatically grant roles when trophies are awarded
     • `/panel` — auto-updating leaderboard panel
-    • `/export` — export your server's data (requires Administrator)
+    • `/export` — export your server's data (Administrator only; cannot be delegated)
+    • `/forgetme` — delete all server data (server owner only; cannot be delegated)
 
-    Who can use each command is controlled by Discord itself: open **Server Settings → Integrations → { $bot_name } Bot** to allow or deny commands per role, member or channel.
+    Public commands are available to everyone by default. Server administrators can allow or deny each configurable command for roles, members or channels in **Server Settings → Integrations → { $bot_name } Bot**. Subcommands share their parent command's setting.
 
 invite-title = Invite Me to Your Server!
 invite-description =

@@ -21,8 +21,8 @@ To get started, simply type `/help` in your server to see a few basic info.
 ## Features
 
 * Create and customize trophies for your server (name, description, emoji, image, value).
-* Award trophies to users — with autocomplete, bulk awards, and a full audit of who awarded what.
-* Server leaderboard and auto-updating leaderboard panels.
+* Award trophies to users or roles — with autocomplete, bulk awards, and a full audit of who awarded what.
+* Server leaderboards for users and roles, plus auto-updating leaderboard panels.
 * Role rewards assigned automatically when users reach score thresholds.
 * Per-server settings (dedication display, role stacking, leaderboard format, and more).
 * Localized replies based on each user's Discord language (English shipped; more via Fluent catalogs).

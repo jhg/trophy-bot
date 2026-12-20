@@ -1,7 +1,7 @@
 //! `/clear` — remove all trophies from a user and reset their score (batch C7).
 //!
 //! Spec: docs/specs/commands-trophy-management.md §/clear. Parity fixes:
-//! - Rust target: `DELETE FROM user_trophies WHERE guild_id=? AND user_id=?`
+//! - Deletes awards for the selected user or role within the current guild.
 //!   — no user row is created or needed (ADR 0006: score is always computed,
 //!   so deleting the award rows IS the reset). The legacy bot instead wrote
 //!   `trophies = []` / `trophyValue = 0`, creating empty records for unknown
@@ -20,7 +20,8 @@
 use poise::serenity_prelude as serenity;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
 
-use crate::bot::{reward_apply, util, Context, Error};
+use crate::bot::commands::rewards::parse_role_ref;
+use crate::bot::{Context, Error, reward_apply, role_awards, util};
 use crate::entities::user_trophies;
 use crate::i18n;
 
@@ -41,15 +42,62 @@ pub(crate) async fn clear_awards(
     Ok(result.rows_affected)
 }
 
-/// Clear all trophies and resets the score of an user to 0.
-#[poise::command(slash_command, guild_only, default_member_permissions = "MANAGE_GUILD", required_permissions = "MANAGE_GUILD")]
+/// Clear all trophies from a user or a role.
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "ADMINISTRATOR"
+)]
 pub async fn clear(
     ctx: Context<'_>,
-    #[description = "User to clear all trophies from"] user: serenity::User,
+    #[description = "User to clear all trophies from"] user: Option<serenity::User>,
+    #[description = "Role to clear all trophies from"]
+    #[autocomplete = "role_awards::autocomplete_role_award"]
+    role: Option<String>,
 ) -> Result<(), Error> {
     let locale = util::locale(&ctx);
     let guild_id = util::require_guild_id(&ctx)?;
     let db = &ctx.data().db;
+
+    let (user, role_id) = match (user, role) {
+        (Some(user), None) => (Some(user), None),
+        (None, Some(role)) => {
+            let Some(role_id) = parse_role_ref(&role) else {
+                return util::reply_error(ctx, i18n::t(&locale, "common-error-invalid-role"), true)
+                    .await;
+            };
+            if role_awards::is_everyone(guild_id.get() as i64, role_id) {
+                return util::reply_error(ctx, i18n::t(&locale, "common-error-everyone"), true)
+                    .await;
+            }
+            (None, Some(role_id))
+        }
+        _ => {
+            return util::reply_error(ctx, i18n::t(&locale, "common-error-target-exclusive"), true)
+                .await;
+        }
+    };
+
+    let Some(user) = user else {
+        let role_id = role_id.expect("target validation guarantees a role");
+        let label = match role_awards::cached_role_name(&ctx, role_id) {
+            Some(name) => role_awards::role_label(&locale, role_id, name.as_deref()),
+            None => format!("<@&{role_id}>"),
+        };
+        let cleared = role_awards::clear_role_awards(db, guild_id.get() as i64, role_id).await?;
+        if cleared > 0 {
+            ctx.data().panel_signal.notify_roles(guild_id.get() as i64);
+        }
+        let description = i18n::t_args(
+            &locale,
+            "clear-role-cleared",
+            &[("count", (cleared as i64).into()), ("role", label.into())],
+        );
+        let embed = serenity::CreateEmbed::new()
+            .colour(util::COLOR_SUCCESS)
+            .description(description);
+        return util::reply_embed(ctx, embed, false).await;
+    };
 
     let cleared = clear_awards(db, guild_id.get() as i64, user.id.get() as i64).await?;
 
@@ -76,7 +124,8 @@ pub async fn clear(
 
     // §2: awaited, idempotent, errors logged — an engine failure after the
     // committed clear must not turn the already-sent success into an error.
-    // Score is now 0, so the engine strips every reward role.
+    // Score is now 0, so score-threshold roles may be removed. Permanent
+    // trophy role grants remain part of the target set.
     if let Err(err) = reward_apply::apply_rewards(&ctx, guild_id, user.id).await {
         log::error!(
             "reward application failed after /clear (guild={}, user={}): {err:#}",
@@ -132,6 +181,7 @@ mod tests {
             trophy_id: Set(trophy_id),
             awarded_by: Set(None),
             awarded_at: Set(now()),
+            awarded_at_known: Set(true),
             created_at: Set(now()),
             updated_at: Set(now()),
         }

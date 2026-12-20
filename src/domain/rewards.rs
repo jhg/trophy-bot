@@ -35,20 +35,23 @@ impl StackMode {
 /// met — including any negative score, since requirements are >= 1 — yields
 /// an empty vec, meaning "remove all reward roles".
 pub fn target_roles(score: i64, rewards: &[(i64, i64)], stack: StackMode) -> Vec<i64> {
-    let met = rewards.iter().filter(|&&(_, requirement)| requirement <= score);
+    let met = rewards
+        .iter()
+        .filter(|&&(_, requirement)| requirement <= score);
     match stack {
         StackMode::All => met.map(|&(role_id, _)| role_id).collect(),
         StackMode::HighestOnly => met
             // Strict `>` keeps the FIRST met reward in input order on a tie.
-            .fold(None::<(i64, i64)>, |best, &(role_id, requirement)| {
-                match best {
+            .fold(
+                None::<(i64, i64)>,
+                |best, &(role_id, requirement)| match best {
                     Some((_, best_requirement)) if requirement > best_requirement => {
                         Some((role_id, requirement))
                     }
                     None => Some((role_id, requirement)),
                     _ => best,
-                }
-            })
+                },
+            )
             .map(|(role_id, _)| vec![role_id])
             .unwrap_or_default(),
     }
