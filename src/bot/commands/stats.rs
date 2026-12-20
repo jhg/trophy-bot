@@ -18,14 +18,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use poise::serenity_prelude as serenity;
-use sea_orm::sea_query::{Expr, ExprTrait, OnConflict};
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, EntityTrait, NotSet, PaginatorTrait, QueryFilter, Set,
-    TransactionSession, TransactionTrait,
-};
+use sea_orm::sea_query::{Alias, Expr, ExprTrait, OnConflict, Query};
+use sea_orm::{ConnectionTrait, EntityTrait, NotSet, Set, TransactionSession, TransactionTrait};
 
 use crate::bot::{Context, Data, Error, util};
-use crate::entities::{bot_stats, guilds, role_trophies, trophies, user_trophies};
+use crate::entities::bot_stats;
 use crate::i18n::{self, LanguageIdentifier};
 
 /// `bot_stats` row holding lifetime successful command runs. Matches the
@@ -52,6 +49,7 @@ async fn stats_command(ctx: Context<'_>) -> Result<(), Error> {
     let locale = util::locale(&ctx);
     let db = &ctx.data().db;
 
+    ctx.defer().await?;
     let snapshot = load_snapshot(db).await?;
 
     let cache = &ctx.serenity_context().cache;
@@ -111,31 +109,40 @@ pub struct StatsSnapshot {
     pub command_runs: i64,
 }
 
-/// Loads the live counts (F34) plus the lifetime run counter.
+/// Loads the live counts (F34) plus the lifetime run counter in one round trip.
 pub async fn load_snapshot<C: ConnectionTrait>(db: &C) -> anyhow::Result<StatsSnapshot> {
-    let guilds = guilds::Entity::find()
-        .count(db)
+    // These scalar subqueries keep the counts independent (avoiding row
+    // multiplication from joins) while reading them in one DB statement.
+    // The SQL is portable across our supported SQLite and PostgreSQL backends.
+    let stmt = Query::select()
+        .expr_as(
+            Expr::cust("(SELECT COUNT(*) FROM guilds)"),
+            Alias::new("guilds"),
+        )
+        .expr_as(
+            Expr::cust("(SELECT COUNT(*) FROM trophies)"),
+            Alias::new("trophies"),
+        )
+        .expr_as(
+            Expr::cust(
+                "(SELECT COUNT(*) FROM user_trophies) + (SELECT COUNT(*) FROM role_trophies)",
+            ),
+            Alias::new("awards"),
+        )
+        .expr_as(
+            Expr::cust("COALESCE((SELECT total FROM bot_stats WHERE name = 'total'), 0)"),
+            Alias::new("command_runs"),
+        )
+        .to_owned();
+    let row = db
+        .query_one(&stmt)
         .await
-        .context("counting guilds")?;
-    let trophies = trophies::Entity::find()
-        .count(db)
-        .await
-        .context("counting trophies")?;
-    let user_awards = user_trophies::Entity::find()
-        .count(db)
-        .await
-        .context("counting awards")?;
-    let role_awards = role_trophies::Entity::find()
-        .count(db)
-        .await
-        .context("counting role awards")?;
-    let awards = user_awards + role_awards;
-    let command_runs = bot_stats::Entity::find()
-        .filter(bot_stats::Column::Name.eq(TOTAL_COUNTER))
-        .one(db)
-        .await
-        .context("reading the `total` run counter")?
-        .map_or(0, |row| row.total);
+        .context("loading global stats snapshot")?
+        .ok_or_else(|| anyhow::anyhow!("stats snapshot query returned no row"))?;
+    let guilds = row.try_get_by_index::<i64>(0)? as u64;
+    let trophies = row.try_get_by_index::<i64>(1)? as u64;
+    let awards = row.try_get_by_index::<i64>(2)? as u64;
+    let command_runs = row.try_get_by_index::<i64>(3)?;
 
     Ok(StatsSnapshot {
         guilds,
@@ -221,7 +228,8 @@ pub fn format_uptime(locale: &LanguageIdentifier, uptime: Duration) -> String {
 mod tests {
     use super::*;
     use crate::domain::test_support::{fresh_db, insert_guild, now};
-    use sea_orm::{ActiveModelTrait, DatabaseConnection};
+    use crate::entities::{role_trophies, trophies, user_trophies};
+    use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, QueryFilter};
     use uuid::Uuid;
 
     async fn seed_trophy(db: &DatabaseConnection, guild_id: i64, name: &str) -> Uuid {

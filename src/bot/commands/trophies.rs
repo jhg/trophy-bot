@@ -168,6 +168,7 @@ async fn role(
         "trophies-role-title",
         &[("role", role.name.into())],
     );
+    ctx.defer().await?;
     let (embed, components) = render_role(
         ctx.data(),
         guild_id,
@@ -210,6 +211,7 @@ async fn user(
                 .into(),
         )],
     );
+    ctx.defer().await?;
     let (embed, components) = render_user(
         ctx.data(),
         guild_id,
@@ -340,6 +342,7 @@ async fn guild(
 ) -> Result<(), Error> {
     let guild_id = util::require_guild_id(&ctx)?.get() as i64;
     let locale = util::locale(&ctx);
+    ctx.defer().await?;
     let (embed, components) =
         render_guild(ctx.data(), guild_id, &locale, page.unwrap_or(1)).await?;
     ctx.send(
