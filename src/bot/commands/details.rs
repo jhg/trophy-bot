@@ -26,8 +26,7 @@ const EMBED_URL: &str = "https://www.youtube.com/watch?v=PwP9ebvCBAM";
 #[poise::command(
     slash_command,
     guild_only,
-    default_member_permissions = "MANAGE_GUILD",
-    required_permissions = "MANAGE_GUILD"
+    default_member_permissions = "ADMINISTRATOR"
 )]
 pub async fn details(
     ctx: Context<'_>,

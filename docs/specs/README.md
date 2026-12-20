@@ -2,7 +2,7 @@
 
 The Rust bot registers these 27 top-level slash commands:
 
-| Area | Commands | Legacy behavior reference |
+| Area | Commands | Node behavior reference |
 |---|---|---|
 | Utility | `/about`, `/forgetme`, `/help`, `/imsafe`, `/invite`, `/ping`, `/stats`, `/suggest`, `/support` | [Utility spec](commands-utility.md) |
 | Trophy management | `/create`, `/edit`, `/delete`, `/award`, `/revoke`, `/clear`, `/details` | [Management spec](commands-trophy-management.md) |
@@ -17,8 +17,8 @@ recipients are new in Rust.
 
 The role automation commands are described in [Role-triggered trophies](role-trophies.md).
 
-The linked command specs and [core behavior spec](core-behaviors.md) describe
-**Node behavior**, including its bugs. See [Rust behavior changes](rust-parity-plan.md)
-for the current implementation. [Legacy data](data-model-legacy.md),
+The command specs document current Rust behavior alongside relevant historical
+Node behavior. The [core behavior spec](core-behaviors.md) is Node-only.
+[Legacy data](data-model-legacy.md),
 [import](migration-import.md), [schema](schema.md), [localization](i18n.md), and
 [backup/restore](backup-restore.md) cover data and operations.

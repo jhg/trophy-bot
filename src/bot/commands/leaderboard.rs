@@ -2,7 +2,7 @@
 //!
 //! Spec: docs/specs/commands-user.md § /leaderboard. All rendering logic
 //! lives in the shared `crate::bot::render` module (also used by the panel
-//! updater), which implements fixes F13-F16.
+//! updater) and supports user and role recipient rankings.
 
 use crate::bot::{Context, Error, render, util};
 use crate::i18n;

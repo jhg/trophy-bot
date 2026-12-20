@@ -9,13 +9,13 @@
 //!   (no `./images/null` attempts) with failures logged, not swallowed.
 //! - F12 (shared): trophy resolved by exact normalized name with autocomplete
 //!   (`src/bot/resolver.rs`) — no numeric-ID branch, no path traversal.
-//! - Spec Rust target: the destructive delete is CONFIRMED with a
+//! - The destructive delete is CONFIRMED with a
 //!   confirm/cancel button pair (built on the C16 button infrastructure in
 //!   `src/bot/buttons.rs`, which also runs the actual deletion on confirm).
 //!   The handler below only resolves the trophy and issues the warning; only
 //!   the invoker may press the buttons, and they expire like /forgetme's.
 //!   Legacy /delete was a one-shot un-confirmed hard delete — the added
-//!   confirmation is a documented intentional delta (rust-parity-plan.md §4).
+//!   confirmation is documented in `docs/specs/commands-trophy-management.md`.
 //!
 //! Score needs no fixup (ADR 0006: never stored — every reader recomputes
 //! `SUM(value)`, which drops automatically once the awards cascade away).
@@ -104,8 +104,7 @@ pub(crate) async fn award_count(
 #[poise::command(
     slash_command,
     guild_only,
-    default_member_permissions = "MANAGE_GUILD",
-    required_permissions = "MANAGE_GUILD"
+    default_member_permissions = "ADMINISTRATOR"
 )]
 pub async fn delete(
     ctx: Context<'_>,
@@ -128,7 +127,7 @@ pub async fn delete(
         return Ok(());
     };
 
-    // Confirmation step (spec Rust target): nothing is deleted here. The
+    // Confirmation step: nothing is deleted here. The
     // warning states how many awards the cascade will remove; the buttons
     // encode the invoker, the trophy UUID and the issue time, and are
     // consumed by `src/bot/buttons.rs::handle_trophy_delete`.

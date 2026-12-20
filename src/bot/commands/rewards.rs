@@ -1,45 +1,12 @@
-//! `/rewards add|remove|clear|list` — role rewards management (batch C12).
+//! `/rewards add|remove|clear|list` — score-threshold role management.
 //!
-//! Spec: docs/specs/commands-admin.md §/rewards. Fixes applied:
-//! - F21: the role-hierarchy check is real (the legacy one was dead code):
-//!   non-owners cannot add/remove rewards for roles at or above their own
-//!   highest role. Discord ordering: higher position wins; on a position
-//!   tie the role with the LOWER id is higher (serenity `Role: Ord`).
-//! - F22: duplicate reward roles are rejected with a clear error (legacy
-//!   compared a stored id string against a Role object — always false);
-//!   `UNIQUE(guild_id, role_id)` backs this at the DB level.
-//! - F23: the limit is exactly 20 rewards (legacy off-by-one allowed 21).
-//! - F24: `remove` operates on the STORED role id — the parameter is a
-//!   string with autocomplete over the configured rewards (value = stored
-//!   role id), also accepting a pasted mention or raw id, so rewards
-//!   pointing at deleted roles can be removed; `list` marks deleted roles.
-//!   The parameter-type change vs the legacy Role option is a documented
-//!   intentional delta (rust-parity-plan.md §4).
-//! - F25: correct command/subcommand descriptions (legacy source shipped
-//!   copy-paste strings like "Add permissions to a role.").
-//!
-//! Parity kept: requirement minimum 1; duplicate requirement values
-//! rejected; rewards listed 5 per page sorted by requirement descending
-//! with the caller's score in the description; removing/clearing rewards
-//! never retro-updates members' roles (stated in the remove footer) — role
-//! reconciliation happens on score changes (award/revoke/clear batch).
-//!
-//! DELIBERATE SPEC-CONFLICT RESOLUTION (reviewed): commands-admin.md
-//! §/rewards "Rust target" asks to "apply/reconcile roles ... whenever
-//! rewards change", but rust-parity-plan.md wins here:
-//! - §2 scopes the reward engine to award/revoke/clear;
-//! - §3 F21–F25 is the complete /rewards fix list and excludes it;
-//! - §4 delta 4 states roles appear "on their first score change";
-//! - Principle 3: absent an ADR-backed delta, legacy behavior wins — and
-//!   legacy QUIRK (commands-admin.md, rewards.js:176-182) is exactly this,
-//!   surfaced to users in the remove footer.
-//!
-//! A guild-wide reconcile inside a slash-command handler would also be an
-//! unbounded fan-out of role API calls; if wanted, it belongs to the
-//! background-work batch (§3.4) next to the panel sweep, not here.
-//!
-//! New: explicit empty-state message on `list` (the legacy zero-width-space
-//! trick would be a 400 on Discord's current API).
+//! Current behavior is documented in `docs/specs/commands-admin.md`. Reward
+//! rules have unique roles, a 20-rule limit, and positive unique thresholds.
+//! Actors can configure only roles below their highest role unless they own
+//! the guild. Rule changes do not scan all members; roles are reconciled after
+//! user score changes from `/award`, `/revoke`, and `/clear`, avoiding an
+//! unbounded fan-out of Discord role requests in a command handler. Deleted
+//! roles remain removable, and list output marks them as deleted.
 
 use std::collections::HashSet;
 
@@ -66,8 +33,7 @@ pub(crate) const MAX_REQUIREMENT: i64 = i32::MAX as i64;
 #[poise::command(
     slash_command,
     guild_only,
-    default_member_permissions = "MANAGE_GUILD",
-    required_permissions = "MANAGE_GUILD",
+    default_member_permissions = "ADMINISTRATOR",
     subcommands("add", "remove", "clear", "list"),
     subcommand_required
 )]

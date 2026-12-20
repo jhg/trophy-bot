@@ -1,6 +1,6 @@
-//! `/forgetme` — owner-only, two-step deletion of all guild data (batch C16).
+//! `/forgetme` — owner-only, two-step deletion of all guild data.
 //!
-//! Spec: docs/specs/commands-utility.md §/forgetme. Parity fixes (F33):
+//! Spec: docs/specs/commands-utility.md. Current behavior:
 //! - Non-owners get an ephemeral localized rejection instead of the legacy
 //!   silent reply delete.
 //! - The confirmation gets a **real Cancel button** (the legacy flow rendered
@@ -12,9 +12,8 @@
 //!
 //! The confirmation buttons are consumed by `src/bot/buttons.rs` (component
 //! interaction handler wired into the poise framework options), which also
-//! enforces the 60-second confirmation timeout encoded in the custom ids —
-//! an intentional delta vs legacy (never-expiring buttons), documented in
-//! rust-parity-plan.md §4.8 and announced in the warning embed below.
+//! enforces the 60-second confirmation timeout encoded in the custom ids,
+//! announced in the warning embed below.
 
 use poise::serenity_prelude as serenity;
 

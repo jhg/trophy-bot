@@ -17,8 +17,7 @@ const MAX_RULES: u64 = 200;
     slash_command,
     guild_only,
     rename = "trophy-roles",
-    default_member_permissions = "MANAGE_GUILD",
-    required_permissions = "MANAGE_GUILD",
+    default_member_permissions = "ADMINISTRATOR",
     subcommands("add", "list", "remove"),
     subcommand_required
 )]

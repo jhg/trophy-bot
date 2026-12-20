@@ -75,7 +75,7 @@ pub async fn reply_error(
 }
 
 /// Error reply that stays EPHEMERAL even when the interaction was already
-/// publicly deferred (rust-parity-plan §2: all error replies are ephemeral).
+/// publicly deferred.
 ///
 /// Discord locks a deferred response's visibility at defer time: once a
 /// public `ctx.defer()` went out, a followup's `ephemeral(true)` flag cannot

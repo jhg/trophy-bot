@@ -1,8 +1,10 @@
-# Legacy Node user commands
+# User commands
 
 Historical behavior from `TrophyBot-Copy/commands/users/` and `globals.js`.
 These commands are public and do not use the legacy `imsafe` gate. The Rust bot
-also adds `/holders`; see [Rust behavior](rust-parity-plan.md).
+also adds `/holders`; current Rust behavior is documented below.
+
+## Node behavior (historical)
 
 | Command | Node behavior and material defects |
 |---|---|
@@ -17,16 +19,28 @@ trophy uses raw numeric IDs or a first-match substring search
 
 ## Rust behavior
 
+`/show`, `/trophies`, `/holders`, and `/leaderboard` are public by default.
+Each can be restricted per server from **Server Settings → Integrations**.
+
 - `/trophies user`, `/trophies role`, and `/trophies guild` show awards to a
   member, a role, or the server's trophy catalog. User and role views group
   duplicates, show the aggregate score and paginate by ten trophies. Role
   awards show their latest award time.
 - `/trophies guild` treats a trophy as used when it has at least one user or
-  role award. The unused-trophy setting hides it only when neither recipient
-  type has an award.
+  role award. The unused-trophy setting hides it for all viewers only when
+  neither recipient type has an award.
 - `/holders trophy` reports distinct user and role recipients, their copy
   counts, and separate totals. Pages retain the locale used by the command.
-- `/leaderboard kind:roles` ranks role recipients. `/panel create kind:roles`
-  creates a persistent role leaderboard panel; the default remains users.
+- `/trophies` and `/holders` use public previous/next buttons when the result
+  needs multiple pages. `/show` has a public button that opens a separate
+  paginated holders view; its buttons preserve the locale used for the original
+  command.
+- User trophy rows show the latest known award time in the viewer's local
+  timezone. Imported awards omit the date because their original time is
+  unknown.
+- `/leaderboard kind:roles` ranks role recipients by award value, includes
+  zero totals and labels deleted roles. It does not use user-only leaderboard
+  settings. `/panel create kind:roles` creates a persistent role leaderboard;
+  users remain the default.
 - `/stats` and the rotating profile activity count individual awards from
   both recipient tables. Trophy definitions remain a separate total.

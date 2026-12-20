@@ -40,8 +40,7 @@ pub(crate) const ALL_SETTINGS: [Setting; 5] = [
 #[poise::command(
     slash_command,
     guild_only,
-    default_member_permissions = "MANAGE_GUILD",
-    required_permissions = "MANAGE_GUILD",
+    default_member_permissions = "ADMINISTRATOR",
     subcommands("set", "list"),
     subcommand_required
 )]
@@ -227,7 +226,7 @@ pub(crate) const fn option_count(setting: Setting) -> i16 {
 }
 
 /// The index to store: the chosen one, or the setting's default when the
-/// value was omitted ("omit value = reset to default", spec Rust target).
+/// value was omitted ("omit value = reset to default").
 pub(crate) fn effective_index(setting: Setting, chosen: Option<i16>) -> i16 {
     chosen.unwrap_or_else(|| setting.default_value())
 }

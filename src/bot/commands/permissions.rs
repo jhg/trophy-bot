@@ -1,5 +1,5 @@
 //! `/permissions add|list|remove` — DEPRECATED
-//! (spec: docs/specs/commands-admin.md §/permissions + rust-parity-plan.md).
+//! (spec: docs/specs/commands-admin.md).
 //!
 //! The custom permission system is not reimplemented. All three subcommands
 //! reply with the same static deprecation notice pointing at Discord's

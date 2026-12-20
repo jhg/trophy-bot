@@ -1,16 +1,16 @@
 //! Component-interaction (button) handling, wired into poise through
 //! `FrameworkOptions::event_handler` (see `src/bot/mod.rs`).
 //!
-//! Two confirmation flows live here: `/forgetme` (batch C16, F33) and the
-//! destructive `/delete` (spec Rust target, rust-parity-plan §4). Both are
+//! Two confirmation flows live here: `/forgetme` and destructive `/delete`,
+//! documented in `docs/specs/commands-utility.md` and
+//! `docs/specs/commands-trophy-management.md`. Both are
 //! **stateless**: everything a press needs is encoded in the button's custom
 //! id (`forgetme:{action}:{unix}` / `trophy-delete:{action}:{unix}:{invoker}:
 //! {trophy_uuid}`), and a press more than [`CONFIRM_TIMEOUT_SECS`] after
 //! issuance is rejected — the message loses its buttons and shows an
 //! "expired" notice instead of acting. No in-memory state survives a restart
-//! or is needed at all. Legacy buttons never expired (and legacy /delete had
-//! no confirmation at all); both are intentional, documented deltas
-//! (rust-parity-plan.md §4) announced in the warning embeds themselves.
+//! or is needed at all. Both flows require confirmation and expire after the
+//! timeout announced in their warning embeds.
 //!
 //! Every press is acknowledged (`CreateInteractionResponse::Acknowledge`,
 //! i.e. `DEFERRED_UPDATE_MESSAGE`) **before** any slow work — the owner
@@ -111,8 +111,8 @@ pub(crate) fn press_outcome(
 }
 
 // ---------------------------------------------------------------------------
-// /delete confirmation flow (spec Rust target: "Add a confirmation button
-// for destructive delete"; delta documented in rust-parity-plan.md §4)
+// /delete confirmation flow (documented in
+// docs/specs/commands-trophy-management.md)
 // ---------------------------------------------------------------------------
 
 /// Custom-id namespace for /delete confirmation buttons.

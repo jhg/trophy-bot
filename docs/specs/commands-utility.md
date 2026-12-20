@@ -1,7 +1,9 @@
-# Legacy Node utility commands
+# Utility commands
 
 Historical behavior from `TrophyBot-Copy/commands/bot/`. The Rust bot's current
 commands are indexed in [README.md](README.md).
+
+## Node behavior (historical)
 
 | Command | Node behavior that matters for parity |
 |---|---|
@@ -17,9 +19,25 @@ commands are indexed in [README.md](README.md).
 
 `/language` was fully commented out and never registered. Node increments
 command counters before execution, including failed commands
-(`events/command.js:46-49`). The Rust fixes and intentional differences are
-summarized in [Rust behavior](rust-parity-plan.md).
+(`events/command.js:46-49`). Current Rust behavior is documented below.
 
-Rust `/stats` uses live database counts for guilds, trophy definitions, and
+## Rust behavior
+
+`/stats` uses live database counts for guilds, trophy definitions, and
 all individual awards to users and roles. Cache sizes, uptime, registered
 commands, and successful command runs are reported separately.
+
+`/forgetme` requires Administrator and the exact server owner. After
+confirmation it deletes all stored guild data, removes its image files on a
+best-effort basis, and leaves the server. Its confirmation expires after 60
+seconds; the owner is checked again when the button is pressed.
+
+## Rust authorization
+
+`/about`, `/help`, `/invite`, `/ping`, `/stats`, `/suggest`, and `/support` are
+public by default and can be restricted per server in Discord Integrations.
+`/forgetme` requires Administrator and the exact server owner; the owner check
+is repeated when its confirmation button is pressed. `/imsafe` remains a
+Manage Server compatibility notice. See the
+permission defaults in the command specs for trophy management and server
+administration.

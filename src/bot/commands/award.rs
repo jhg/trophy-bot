@@ -25,7 +25,7 @@ use crate::bot::{Context, Error, resolver, reward_apply, role_awards, util};
 use crate::entities::user_trophies;
 use crate::i18n;
 
-/// Inclusive count bounds (legacy limit, kept — rust-parity-plan F8).
+/// Inclusive count bounds retained for compatibility with the legacy command.
 pub(crate) const MIN_COUNT: i64 = 1;
 pub(crate) const MAX_COUNT: i64 = 50;
 
@@ -72,8 +72,7 @@ pub(crate) async fn insert_awards<C: TransactionTrait + ConnectionTrait>(
 #[poise::command(
     slash_command,
     guild_only,
-    default_member_permissions = "MANAGE_GUILD",
-    required_permissions = "MANAGE_GUILD"
+    default_member_permissions = "ADMINISTRATOR"
 )]
 pub async fn award(
     ctx: Context<'_>,

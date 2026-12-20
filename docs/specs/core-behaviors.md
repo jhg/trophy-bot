@@ -1,8 +1,8 @@
 # Legacy Node core behavior
 
 Historical behavior from `TrophyBot-Copy/index.js`, `events/*.js` and
-`globals.js`. The Rust implementation follows [Rust behavior](rust-parity-plan.md)
-and the [ADRs](../adr/README.md).
+`globals.js`. Current behavior is documented in the per-area command specs;
+design rationale is recorded in the [ADRs](../adr/README.md).
 
 - Startup loads event and command modules dynamically, opens quick.db's `bot`
   and `guilds` tables, and registers commands globally; debug mode registers

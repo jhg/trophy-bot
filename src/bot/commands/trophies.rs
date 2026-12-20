@@ -387,7 +387,7 @@ pub(crate) async fn render_guild(
             .join("\n")
     };
 
-    // Spec "Rust target": report both the real created total and, when the
+    // Report both the real created total and, when the
     // unused filter hides some, how many are hidden — no silent mismatch.
     let mut description = i18n::t_args(
         locale,

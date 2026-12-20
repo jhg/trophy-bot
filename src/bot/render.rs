@@ -1,6 +1,6 @@
 //! Shared leaderboard renderer, used by `/leaderboard` and (later) the
 //! persistent panel updater — one code path, no `updatePanel` duplication
-//! (spec: docs/specs/commands-user.md § /leaderboard "Rust target").
+//! (spec: docs/specs/commands-user.md, Rust behavior section).
 //!
 //! Fixes implemented here:
 //! - F13: a departed user never crashes rendering — name formats 1-3 fall

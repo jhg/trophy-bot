@@ -1,5 +1,5 @@
 //! `/imsafe` — kept as a no-op confirmation for continuity
-//! (spec: docs/specs/commands-utility.md "Rust target" + rust-parity-plan.md §1).
+//! (spec: docs/specs/commands-utility.md, Rust authorization section).
 //!
 //! The legacy imsafe gate is retired: management commands rely on
 //! Discord-native permissions only, so every guild is always "safe".

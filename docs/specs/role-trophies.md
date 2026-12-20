@@ -11,14 +11,17 @@ Role recipients are stored in `role_trophies`; role-trigger rules use
 separate from role-trigger automation.
 
 `/role-trophies add role trophy [mode]`, `list [page]`, and `remove role trophy`
-require Manage Server. Up to 200 rules can be configured per server. A role used
-as a score reward in `/rewards` cannot be used as a trigger.
+default to Administrator and can be delegated per top-level command in Discord
+Integrations. Its subcommands share that setting. Up to 200 rules can be
+configured per server. A role used as a score reward in `/rewards` cannot be
+used as a trigger.
 Both add commands serialize their checks and inserts per server, including
 when separate bot processes use the same database.
 
-`/trophy-roles add trophy role`, `list`, and `remove` configure the reverse
-mapping. Both directions may use the same role; exact duplicate links are
-rejected. Trophy-to-role rules allow up to 200 links per server. A newly
+`/trophy-roles add trophy role`, `list`, and `remove` also default to
+Administrator and can be delegated in Integrations. Both directions may use
+the same role; exact duplicate links are rejected. Trophy-to-role rules allow
+up to 200 links per server. A newly
 awarded trophy records a permanent role grant. Removing the rule, revoking or
 clearing the trophy, or deleting the trophy does not remove an existing grant.
 Rules apply to future awards only; adding one does not scan existing recipients.

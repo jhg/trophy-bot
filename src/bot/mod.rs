@@ -164,7 +164,7 @@ impl Bot {
             .options(poise::FrameworkOptions {
                 commands: commands::all(),
                 on_error: |error| Box::pin(handle_framework_error(error)),
-                // rust-parity-plan §2: count SUCCESSFUL executions only.
+                // Count successful executions only.
                 // Poise invokes `post_command` only after the command action
                 // returned `Ok`, so failed runs never bump the counters
                 // (they are logged by `handle_framework_error` instead).
@@ -315,7 +315,7 @@ fn format_command_listing(names: &[String]) -> String {
     }
 }
 
-/// `post_command` hook (rust-parity-plan §2): bump the success-only run
+/// `post_command` hook: bump the success-only run
 /// counters for every command, keyed like the legacy dispatcher.
 async fn record_command_run(ctx: Context<'_>) {
     let command = root_command_name(ctx.parent_commands(), ctx.command());
@@ -343,7 +343,7 @@ async fn record_run_counters(db: &DatabaseConnection, command: &str) {
     }
 }
 
-/// Central error handler (rust-parity-plan §2): EVERY error path logs with
+/// Central error handler: every error path logs with
 /// guild/user/command context and answers the user with a friendly localized
 /// error embed. No path panics the process or leaves the interaction hanging.
 async fn handle_framework_error(error: poise::FrameworkError<'_, Data, Error>) {

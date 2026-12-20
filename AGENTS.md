@@ -4,15 +4,16 @@
 
 Trophy Bot is a Discord gamification bot: server admins create trophies and
 award them to members; leaderboards and score-threshold roles provide rewards.
-This repository contains the Rust rewrite (Serenity, Poise, SeaORM). The legacy
-Node.js source under `TrophyBot-Copy/` is a behavioral reference, not runtime
-code.
+This repository maintains the Rust bot (Serenity, Poise, SeaORM). The legacy
+Node.js source under `TrophyBot-Copy/` is a historical behavioral reference,
+not runtime code.
 
 ## Sources of truth
 
 - Start with `docs/specs/README.md` for the complete command index.
-- Use `docs/specs/rust-parity-plan.md` for intended parity, bug fixes, behavior
-  changes, and cutover criteria; use the per-area specs for detailed behavior.
+- Use the current Rust behavior sections in the per-area command specs for
+  product behavior and permissions. The Node behavior tables and
+  `core-behaviors.md` are historical references only.
 - Use `docs/specs/schema.md` for the database schema and `docs/specs/migration-import.md`
   for legacy data conversion. Architecture decisions live under `docs/adr/`.
 - Validate legacy claims against `TrophyBot-Copy/` when needed. Spec citations

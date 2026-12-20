@@ -1,7 +1,6 @@
 //! Background leaderboard-panel updater and the panel persistence layer.
 //!
-//! Spec: docs/specs/commands-admin.md §/panel "Rust target". Fixes owned
-//! here (rust-parity-plan §3):
+//! Current behavior is documented in `docs/specs/commands-admin.md`:
 //! - F29: panels refresh **event-driven** — `/award`, `/revoke` and `/clear`
 //!   notify the matching user or role board, and a per-guild debounce
 //!   coalesces bursts (a 50-copy bulk award triggers ONE re-render). A low-frequency

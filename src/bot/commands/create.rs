@@ -349,8 +349,7 @@ pub(crate) async fn resolve_dedication(
 #[poise::command(
     slash_command,
     guild_only,
-    default_member_permissions = "MANAGE_GUILD",
-    required_permissions = "MANAGE_GUILD"
+    default_member_permissions = "ADMINISTRATOR"
 )]
 pub async fn create(
     ctx: Context<'_>,

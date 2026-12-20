@@ -1,7 +1,7 @@
 //! `/clear` — remove all trophies from a user and reset their score (batch C7).
 //!
 //! Spec: docs/specs/commands-trophy-management.md §/clear. Parity fixes:
-//! - Rust target: `DELETE FROM user_trophies WHERE guild_id=? AND user_id=?`
+//! - Deletes awards for the selected user or role within the current guild.
 //!   — no user row is created or needed (ADR 0006: score is always computed,
 //!   so deleting the award rows IS the reset). The legacy bot instead wrote
 //!   `trophies = []` / `trophyValue = 0`, creating empty records for unknown
@@ -46,8 +46,7 @@ pub(crate) async fn clear_awards(
 #[poise::command(
     slash_command,
     guild_only,
-    default_member_permissions = "MANAGE_GUILD",
-    required_permissions = "MANAGE_GUILD"
+    default_member_permissions = "ADMINISTRATOR"
 )]
 pub async fn clear(
     ctx: Context<'_>,
